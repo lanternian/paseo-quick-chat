@@ -7,14 +7,14 @@ import { buildTranscript, connectPrompt } from "./handoff";
 import { shortPath } from "./folders";
 
 export type PaseoApi = PluginHandlerContext["paseo"];
-type Agent = Awaited<ReturnType<PaseoApi["agents"]["list"]>>["entries"][number]["agent"];
+export type Agent = Awaited<ReturnType<PaseoApi["agents"]["list"]>>["entries"][number]["agent"];
 type Workspace = Awaited<ReturnType<PaseoApi["workspaces"]["list"]>>["entries"][number];
 
 /** On the agent a chat was carried over into: the chat it came from. */
 export const CONNECTED_FROM_LABEL = "quick-chat.connected-from";
 
 const WORKSPACE_TITLE = "Quick chats";
-const MAX_PAGES = 20;
+import { readTimeline } from "./history";
 
 const PROVIDER_NAMES: Record<string, string> = { claude: "Claude", codex: "Codex", opencode: "OpenCode" };
 
@@ -27,7 +27,7 @@ const SYSTEM_PROMPT = [
 export class UserError extends Error {}
 
 export function defaultScratchDir(): string {
-  return path.join(homedir(), ".paseo", "quick-chat");
+  return path.join(process.env.PASEO_HOME || path.join(homedir(), ".paseo"), "quick-chat");
 }
 
 function norm(value: string): string {
@@ -46,7 +46,7 @@ function isUnder(child: string | null | undefined, root: string): boolean {
   return a === b || a.startsWith(b + path.sep);
 }
 
-function workspaceDir(workspace: Workspace): string {
+export function workspaceDir(workspace: Workspace): string {
   return workspace.workspaceDirectory ?? workspace.projectRootPath;
 }
 
@@ -54,7 +54,7 @@ function providerLabel(id: string): string {
   return PROVIDER_NAMES[id] ?? id.charAt(0).toUpperCase() + id.slice(1);
 }
 
-function isBusy(agent: Agent): boolean {
+export function isBusy(agent: Agent): boolean {
   return agent.status === "running" || agent.status === "initializing" || Boolean(agent.activeTurn);
 }
 
@@ -68,11 +68,12 @@ export class Chats {
     private readonly scratchDir = defaultScratchDir(),
     /** Where to report what happened; shown under the plugin's Logs in Paseo. */
     private readonly log: (message: string) => void = (message) => console.log(`[Quick Chat] ${message}`),
+    private readonly managed: (cwd: string) => boolean = () => false
   ) {}
 
   /** Quick chats are the agents in the chats folder, however they were started. */
   isChat(cwd: string | null | undefined): boolean {
-    return isUnder(cwd, this.scratchDir);
+    return !!cwd && (isUnder(cwd, this.scratchDir) || this.managed(cwd));
   }
 
   /** The Quick chats workspace, set up first if needed. Opened in Paseo, it's a native blank chat. */
@@ -90,10 +91,11 @@ export class Chats {
     return this.isChat(cwd) ? SYSTEM_PROMPT : null;
   }
 
-
   async projects(paseo: PaseoApi): Promise<ProjectChoice[]> {
     return (await listWorkspaces(paseo))
-      .filter((workspace) => !workspace.archivingAt && !workspace.internal && !samePath(workspaceDir(workspace), this.scratchDir))
+      .filter(
+        (workspace) => !workspace.archivingAt && !workspace.internal && !this.isChat(workspaceDir(workspace))
+      )
       .map((workspace) => ({
         workspaceId: workspace.id,
         label: projectLabel(workspace),
@@ -106,21 +108,38 @@ export class Chats {
 
   connect(
     paseo: PaseoApi,
-    input: { agentId: string; workspaceId: string; archiveOriginal: boolean },
+    input: {
+      agentId: string;
+      workspaceId: string;
+      archiveOriginal: boolean;
+      prepare?: (dir: string) => Promise<string>;
+    }
   ): Promise<{ agentId: string; workspaceId: string }> {
     const running = this.connecting.get(input.agentId);
-    if (running) return running;
+    if (running)
+      return running.then((result) => {
+        if (result.workspaceId !== input.workspaceId) throw Error("Another transfer is in progress");
+        return result;
+      });
     this.log(`Connecting chat ${input.agentId.slice(0, 8)} to workspace ${input.workspaceId}`);
     const task = this.connectNow(paseo, input)
       .then(
         (result) => {
-          this.log(`Connected chat ${input.agentId.slice(0, 8)}: continues as ${result.agentId.slice(0, 8)}${input.archiveOriginal ? "; chat archived" : ""}`);
+          this.log(
+            `Connected chat ${input.agentId.slice(0, 8)}: continues as ${result.agentId.slice(0, 8)}${
+              input.archiveOriginal ? "; chat archived" : ""
+            }`
+          );
           return result;
         },
         (error: unknown) => {
-          this.log(`Couldn't connect chat ${input.agentId.slice(0, 8)}: ${error instanceof Error ? error.message : String(error)}`);
+          this.log(
+            `Couldn't connect chat ${input.agentId.slice(0, 8)}: ${
+              error instanceof Error ? error.message : String(error)
+            }`
+          );
           throw error;
-        },
+        }
       )
       .finally(() => this.connecting.delete(input.agentId));
     this.connecting.set(input.agentId, task);
@@ -129,7 +148,12 @@ export class Chats {
 
   private async connectNow(
     paseo: PaseoApi,
-    input: { agentId: string; workspaceId: string; archiveOriginal: boolean },
+    input: {
+      agentId: string;
+      workspaceId: string;
+      archiveOriginal: boolean;
+      prepare?: (dir: string) => Promise<string>;
+    }
   ): Promise<{ agentId: string; workspaceId: string }> {
     const chat = (await paseo.agents.ref(input.agentId).refresh())?.agent;
     if (!chat) throw new UserError("That chat no longer exists.");
@@ -142,24 +166,26 @@ export class Chats {
     const workspace = (await listWorkspaces(paseo)).find((entry) => entry.id === input.workspaceId);
     if (!workspace || workspace.archivingAt) throw new UserError("That project isn't open any more.");
     const directory = workspaceDir(workspace);
-    if (samePath(directory, this.scratchDir)) throw new UserError("Pick a real project.");
+    if (this.isChat(directory)) throw new UserError("Pick a real project.");
 
     // A retry after a timeout or a daemon restart finds the copy it already started.
     const existing = (await listAgents(paseo, { [CONNECTED_FROM_LABEL]: chat.id })).find(
-      (agent) => agent.workspaceId === workspace.id,
+      (agent) => agent.workspaceId === workspace.id
     );
     if (existing) {
+      if (existing.archivedAt) throw Error("Already connected. Restore the linked chat first.");
       await this.finish(paseo, chat, existing.id, input.archiveOriginal);
       return { agentId: existing.id, workspaceId: workspace.id };
     }
 
-    const page = await paseo.agents.ref(chat.id).timeline.refetch({ direction: "tail", limit: 500 });
-    const transcript = buildTranscript(page.entries.map((entry) => entry.item));
     const model = chat.model ?? chat.runtimeInfo?.model ?? (await defaultModel(paseo, chat.provider));
     if (!model) throw new UserError(`No ${providerLabel(chat.provider)} model found.`);
 
     // The chat's mode is left behind on purpose: a project gets the provider's default (and so its
     // usual permission prompts), not whatever was fine in a scratch folder.
+    const transcript = input.prepare
+      ? await input.prepare(directory)
+      : buildTranscript(await readTimeline(paseo, chat.id));
     const copy = await paseo.workspaces.ref(workspace.id).agents.create({
       config: {
         provider: `${chat.provider}/${model}`,
@@ -189,7 +215,10 @@ export class Chats {
     // A failure (or a workspace archived since) shouldn't stick: the next chat tries again.
     return pending.then(
       async (id) => {
-        const current = await paseo.workspaces.ref(id).refresh().catch(() => null);
+        const current = await paseo.workspaces
+          .ref(id)
+          .refresh()
+          .catch(() => null);
         if (current && !current.archivingAt) return id;
         if (this.workspace === pending) this.workspace = null;
         return this.ensureWorkspace(paseo);
@@ -197,7 +226,7 @@ export class Chats {
       (error: unknown) => {
         if (this.workspace === pending) this.workspace = null;
         throw error;
-      },
+      }
     );
   }
 
@@ -206,10 +235,15 @@ export class Chats {
     await mkdir(this.scratchDir, { recursive: true });
     // A background workspace: opened by the plugin, but not listed as a project in the sidebar.
     const found = (await listWorkspaces(paseo, true)).find(
-      (workspace) => workspace.background && !workspace.archivingAt && samePath(workspaceDir(workspace), this.scratchDir),
+      (workspace) =>
+        workspace.background && !workspace.archivingAt && samePath(workspaceDir(workspace), this.scratchDir)
     );
     if (found) {
-      if (found.title !== WORKSPACE_TITLE) await paseo.workspaces.ref(found.id).setTitle(WORKSPACE_TITLE).catch(() => undefined);
+      if (found.title !== WORKSPACE_TITLE)
+        await paseo.workspaces
+          .ref(found.id)
+          .setTitle(WORKSPACE_TITLE)
+          .catch(() => undefined);
       this.log(`Using the Quick chats workspace ${found.id} (${this.scratchDir})`);
       return found.id;
     }
@@ -239,31 +273,33 @@ async function defaultModel(paseo: PaseoApi, provider: string): Promise<string |
   }
 }
 
-async function listAgents(paseo: PaseoApi, labels: Record<string, string>): Promise<Agent[]> {
+export async function listAgents(paseo: PaseoApi, labels: Record<string, string>): Promise<Agent[]> {
   const agents: Agent[] = [];
   let cursor: string | undefined;
-  for (let page = 0; page < MAX_PAGES; page += 1) {
+  for (;;) {
     const result = await paseo.agents.list({
-      ...(Object.keys(labels).length ? { filter: { labels } } : {}),
+      filter: { includeArchived: true, includeBackground: true, labels },
       page: { limit: 200, ...(cursor ? { cursor } : {}) },
     });
     for (const { agent } of result.entries) agents.push(agent);
     if (!result.pageInfo.hasMore || !result.pageInfo.nextCursor) break;
+    if (cursor === result.pageInfo.nextCursor) throw Error("Repeated directory cursor");
     cursor = result.pageInfo.nextCursor;
   }
   return agents;
 }
 
-async function listWorkspaces(paseo: PaseoApi, includeBackground = false): Promise<Workspace[]> {
+export async function listWorkspaces(paseo: PaseoApi, includeBackground = false): Promise<Workspace[]> {
   const workspaces: Workspace[] = [];
   let cursor: string | undefined;
-  for (let page = 0; page < MAX_PAGES; page += 1) {
+  for (;;) {
     const result = await paseo.workspaces.list({
       ...(includeBackground ? { filter: { includeBackground: true } } : {}),
       page: { limit: 200, ...(cursor ? { cursor } : {}) },
     });
     workspaces.push(...result.entries);
     if (!result.pageInfo.hasMore || !result.pageInfo.nextCursor) break;
+    if (cursor === result.pageInfo.nextCursor) throw Error("Repeated directory cursor");
     cursor = result.pageInfo.nextCursor;
   }
   return workspaces;

@@ -1,27 +1,42 @@
 import type { PluginClientContext } from "@getpaseo/plugin/client";
 import { SidebarRow } from "@getpaseo/plugin/client/ui";
-import { chatsWorkspace, isChat } from "./client/chats-workspace";
-import { OpenChats } from "./client/open-chats";
+import { Badge, Hub, Launcher, makeFeed } from "./client/center";
+import { location } from "./shared/rpc";
 import { contributePills } from "./client/pills";
 import { CHATS_SCREEN, CONNECT_SCREEN, ConnectScreen, OPEN_AGENT_SCREEN, OpenAgentScreen } from "./client/screens";
 import { SettingsScreen } from "./client/settings-screen";
 
 export default function contribute(client: PluginClientContext) {
-  const workspace = chatsWorkspace(client);
+  const feed = makeFeed(client);
   const cleanups = [
-    client.addScreen({ id: CHATS_SCREEN, title: "Quick chats", Component: (props) => <OpenChats {...props} rpc={client.rpc} /> }),
+    client.addScreen({
+      id: CHATS_SCREEN,
+      title: "Quick chats",
+      Component: (props) => <Hub key={props.host.id} {...props} client={client} feed={feed} />,
+    }),
+    client.addScreen({
+      id: "new",
+      title: "New quick chat",
+      Component: (props) => <Launcher {...props} client={client} />,
+    }),
     client.addSidebarHeaderItem({
       id: "chats",
       title: "Quick chats",
       Component: ({ openScreen, currentScreen }) => (
         <SidebarRow
           icon="MessagesSquare"
+          trailing={<Badge feed={feed} />}
           active={currentScreen?.screenId === CHATS_SCREEN}
           onPress={() => openScreen({ screenId: CHATS_SCREEN })}
         />
       ),
     }),
-    client.addSettingsScreen({ id: "preferences", title: "Open Preferences", icon: "MessagesSquare", Component: SettingsScreen }),
+    client.addSettingsScreen({
+      id: "preferences",
+      title: "Open Preferences",
+      icon: "MessagesSquare",
+      Component: SettingsScreen,
+    }),
     client.addScreen({ id: OPEN_AGENT_SCREEN, title: "Opening…", Component: OpenAgentScreen }),
     client.addScreen({
       id: CONNECT_SCREEN,
@@ -34,7 +49,7 @@ export default function contribute(client: PluginClientContext) {
       title: "New quick chat",
       icon: "MessageSquarePlus",
       keywords: ["chat", "ask", "scratch", "general", "no project"],
-      onSelect: (context) => context.openScreen({ screenId: CHATS_SCREEN }),
+      onSelect: (context) => context.openScreen({ screenId: "new" }),
     }),
     client.addCommandCenterItem({
       id: "connect-chat",
@@ -43,15 +58,15 @@ export default function contribute(client: PluginClientContext) {
       icon: "FolderInput",
       keywords: ["quick chat", "move", "project"],
       onSelect: async (context) => {
-        const chats = await workspace().catch(() => null);
-        if (chats && isChat(context.agent.cwd, chats.directory)) {
+        if (await client.rpc(location, { cwd: context.agent.cwd }).catch(() => false)) {
           context.openScreen({ screenId: CONNECT_SCREEN, params: { agentId: context.agent.id } });
         } else {
           context.openScreen({ screenId: CHATS_SCREEN });
         }
       },
     }),
-    contributePills(client, workspace),
+    contributePills(client, feed),
+    feed.close,
   ];
   return () => {
     for (const cleanup of cleanups.reverse()) cleanup();

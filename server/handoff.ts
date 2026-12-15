@@ -30,7 +30,8 @@ function toolLine(call: ToolCall): string {
   const { detail } = call;
   if (detail.type === "shell") return "[ran `" + shorten(detail.command, 200) + "`]";
   if (detail.type === "read") return "[read " + detail.filePath + "]";
-  if (detail.type === "write" || detail.type === "edit") return "[wrote " + detail.filePath + " in the scratch folder]";
+  if (detail.type === "write" || detail.type === "edit")
+    return "[wrote " + detail.filePath + " in the scratch folder]";
   if (detail.type === "search") return "[searched: " + shorten(detail.query, 120) + "]";
   return "[" + call.name + "]";
 }
@@ -43,7 +44,7 @@ function lineFor(item: AgentTimelineItem): string | null {
     case "assistant_message":
       return item.text.trim() ? "Assistant: " + escapeMarkers(item.text).trim() : null;
     case "tool_call":
-      return toolLine(item);
+      return escapeMarkers(toolLine(item));
     default:
       return null;
   }
@@ -60,10 +61,12 @@ export function buildTranscript(timeline: readonly AgentTimelineItem[], limit = 
   if (full.length <= limit) return full;
 
   const opening = timeline.find((item) => item.type === "user_message");
-  const lead = opening ? "User (first message): " + shorten(escapeMarkers(opening.text), FIRST_MESSAGE_LIMIT) + GAP : "";
-  let recent = full.slice(-limit);
+  const lead = opening
+    ? "User (first message): " + shorten(escapeMarkers(opening.text), FIRST_MESSAGE_LIMIT) + GAP
+    : "";
+  let recent = full.slice(-Math.max(1, limit - lead.length - 40));
   const boundary = recent.indexOf(GAP);
-  if (boundary >= 0) recent = recent.slice(boundary + GAP.length);
+  if (boundary >= 0 && boundary < recent.length / 3) recent = recent.slice(boundary + GAP.length);
   return lead + "[… earlier messages omitted …]" + GAP + recent;
 }
 
@@ -77,6 +80,6 @@ ${CHAT_START}
 ${chat}
 ${CHAT_END}
 
-Files the chat mentions writing were in a separate scratch folder, not in this project.
+Earlier files were created in a scratch folder. Check the project for any transferred copies.
 Carry on from where the chat left off. Look at the project before changing anything, and reply briefly to confirm you have the context.`;
 }
