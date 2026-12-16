@@ -1,10 +1,37 @@
-import type { PluginClientContext, PluginButtonRegistration } from "@getpaseo/plugin/client";
+import type { PluginButtonContentProps, PluginClientContext, PluginButtonRegistration } from "@getpaseo/plugin/client";
 import type { makeFeed } from "./center";
-import { CONNECT_SCREEN } from "./screens";
+import { View } from "react-native";
+import { ProjectPicker } from "./project-picker";
+import { CONNECT_SCREEN, OPEN_AGENT_SCREEN } from "./screens";
 
 export function contributePills(client: PluginClientContext, feed: ReturnType<typeof makeFeed>) {
   const pills = new Map<string, PluginButtonRegistration>();
   const life = new AbortController();
+  function Content(props: PluginButtonContentProps) {
+    if (props.context !== "agent") return null;
+    const { theme, host, layout, agentId, close } = props;
+    return (
+      <View style={{ width: 440, maxWidth: "100%" }}>
+        <ProjectPicker
+          theme={theme}
+          rpc={client.rpc}
+          agentId={agentId}
+          hostLabel={host.label}
+          compact={layout.compact}
+          onCancel={close}
+          onReview={(target) => {
+            close();
+            client.openScreen({ screenId: CONNECT_SCREEN, params: { agentId, ...target } });
+          }}
+          onConnected={(id) => {
+            close();
+            client.openScreen({ screenId: OPEN_AGENT_SCREEN, params: { agentId: id } });
+          }}
+        />
+      </View>
+    );
+  }
+
   const stop = feed.watch((d) => {
     const chats = d.rows.filter((a) => !a.archived && a.workspaceId);
     const ids = new Set(chats.map((a) => a.id));
@@ -26,10 +53,7 @@ export function contributePills(client: PluginClientContext, feed: ReturnType<ty
                 title: "Connect to project",
                 label: "Connect to project",
                 icon: "FolderInput",
-                behavior: {
-                  kind: "action",
-                  onPress: () => client.openScreen({ screenId: CONNECT_SCREEN, params: { agentId: a.id } }),
-                },
+                behavior: { kind: "popover", Content },
               },
             })
           );

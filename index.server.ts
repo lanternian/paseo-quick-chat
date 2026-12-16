@@ -5,12 +5,12 @@ import type { PluginServerContext, PluginSettingsState } from "@getpaseo/plugin/
 import { Store } from "./server/state";
 import { nativeChats } from "./server/native";
 import { snapshot, linkedChats, mutate } from "./server/catalog";
-import { prepare, browse, inspect } from "./server/files";
+import { prepare, browse, inspect, projectDirectory } from "./server/files";
 import { chatProject, listChats, listLinkedChats, change, location, files, readFile, preview, request } from "./shared/rpc";
 import { Chats, defaultScratchDir } from "./server/chats";
 import { preferences, type Preferences } from "./shared/preferences";
 import { folderSearch, shortPath } from "./server/folders";
-import { connectChat, findFolders, listProjects } from "./shared/rpc";
+import { connectChat, connectDirect, findFolders, listProjects } from "./shared/rpc";
 
 export default function contribute(server: PluginServerContext) {
   const store = new Store();
@@ -125,15 +125,24 @@ export default function contribute(server: PluginServerContext) {
       return { folders: [], error: error instanceof Error ? error.message : String(error) };
     }
   });
+  server.handle(connectDirect, async (input, { paseo }) => {
+    await store.ready();
+    const prefs = await settings.read();
+    if (prefs.status !== "ready") throw Error("Check Quick Chat preferences before connecting.");
+    const target = "directory" in input
+      ? { directory: await projectDirectory(input.directory, chats, store) }
+      : { workspaceId: input.workspaceId };
+    return chats.connect(paseo, { agentId: input.agentId, ...target, archiveOriginal: prefs.values.archiveAfterConnect });
+  });
   server.handle(connectChat, async (input, { paseo }) => {
     await store.ready();
     const r = request.parse(input);
     const check = await prepare(paseo, chats, store, r);
     if (check.version !== input.version) throw Error("Files or conversation changed. Refresh preview.");
-    const target = r.workspaceId ?? (await paseo.workspaces.open({ cwd: check.directory })).id;
+    const target = r.workspaceId ? { workspaceId: r.workspaceId } : { directory: check.directory };
     return chats.connect(paseo, {
       agentId: r.agentId,
-      workspaceId: target,
+      ...target,
       archiveOriginal: input.archiveOriginal,
       prepare: async (dir) => {
         const result = await prepare(paseo, chats, store, r, { dir, version: input.version });

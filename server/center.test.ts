@@ -4,9 +4,9 @@ import path from "node:path";
 import { tmpdir } from "node:os";
 import { Store } from "./state";
 import { Chats, CONNECTED_FROM_LABEL, type PaseoApi, type Agent } from "./chats";
-import { prepare, clean, safeName, browse } from "./files";
+import { prepare, clean, safeName, browse, projectDirectory } from "./files";
 import { status, snapshot, linkedChats } from "./catalog";
-import type { Request } from "../shared/rpc";
+import { directInput, type Request } from "../shared/rpc";
 import { readTimeline } from "./history";
 
 let base: string, dir: string, project: string, store: Store, chats: Chats, p: PaseoApi, r: Request;
@@ -193,4 +193,17 @@ it("looks up linked destinations by source label, including archived targets on 
     expect(query.filter).toEqual({ labels: { [CONNECTED_FROM_LABEL]: "a" }, includeArchived: true, includeBackground: true });
   }
   expect(list.mock.calls[1]?.[0].page.cursor).toBe("next");
+});
+
+it("requires one direct destination and rejects transfer options on the direct endpoint", () => {
+  const input = { agentId: "a", workspaceId: "work" };
+  expect(directInput.parse(input)).toEqual(input);
+  expect(directInput.safeParse({ agentId: "a" }).success).toBe(false);
+  expect(directInput.safeParse({ ...input, directory: project }).success).toBe(false);
+  expect(directInput.safeParse({ ...input, options: r.options }).success).toBe(false);
+});
+
+it("rejects managed subdirectories as connection destinations", async () => {
+  await expect(projectDirectory(path.join(dir, "outputs"), chats, store)).rejects.toThrow(/outside Quick Chat/);
+  await expect(projectDirectory(project, chats, store)).resolves.toBe(project);
 });

@@ -2,7 +2,7 @@ import { mkdir } from "node:fs/promises";
 import { homedir } from "node:os";
 import path from "node:path";
 import type { PluginHandlerContext } from "@getpaseo/plugin/server";
-import type { ProjectChoice } from "../shared/rpc";
+import type { ChatTarget, ProjectChoice } from "../shared/rpc";
 import { buildTranscript, connectPrompt } from "./handoff";
 import { shortPath } from "./folders";
 
@@ -58,11 +58,18 @@ export function isBusy(agent: Agent): boolean {
   return agent.status === "running" || agent.status === "initializing" || Boolean(agent.activeTurn);
 }
 
+type ConnectionInput = ChatTarget & {
+  agentId: string;
+  archiveOriginal: boolean;
+  prepare?: (dir: string) => Promise<string>;
+};
+type Connection = { agentId: string; workspaceId: string };
+
 export class Chats {
   /** Serialises workspace setup, so two chats started at once don't register the folder twice. */
   private workspace: Promise<string> | null = null;
   /** Connects in flight, keyed by chat, so a double click doesn't start two copies. */
-  private connecting = new Map<string, Promise<{ agentId: string; workspaceId: string }>>();
+  private connecting = new Map<string, { key: string; task: Promise<Connection> }>();
 
   constructor(
     private readonly scratchDir = defaultScratchDir(),
@@ -117,22 +124,15 @@ export class Chats {
       .sort((a, b) => a.label.localeCompare(b.label));
   }
 
-  connect(
-    paseo: PaseoApi,
-    input: {
-      agentId: string;
-      workspaceId: string;
-      archiveOriginal: boolean;
-      prepare?: (dir: string) => Promise<string>;
-    }
-  ): Promise<{ agentId: string; workspaceId: string }> {
+  connect(paseo: PaseoApi, input: ConnectionInput): Promise<Connection> {
+    const target = "workspaceId" in input ? "workspace:" + input.workspaceId : "directory:" + norm(input.directory);
+    const key = JSON.stringify([target, input.archiveOriginal, !!input.prepare]);
     const running = this.connecting.get(input.agentId);
-    if (running)
-      return running.then((result) => {
-        if (result.workspaceId !== input.workspaceId) throw Error("Another transfer is in progress");
-        return result;
-      });
-    this.log(`Connecting chat ${input.agentId.slice(0, 8)} to workspace ${input.workspaceId}`);
+    if (running) {
+      if (running.key !== key || input.prepare) return Promise.reject(Error("Another transfer is in progress"));
+      return running.task;
+    }
+    this.log(`Connecting chat ${input.agentId.slice(0, 8)} to a project`);
     const task = this.connectNow(paseo, input)
       .then(
         (result) => {
@@ -153,19 +153,11 @@ export class Chats {
         }
       )
       .finally(() => this.connecting.delete(input.agentId));
-    this.connecting.set(input.agentId, task);
+    this.connecting.set(input.agentId, { key, task });
     return task;
   }
 
-  private async connectNow(
-    paseo: PaseoApi,
-    input: {
-      agentId: string;
-      workspaceId: string;
-      archiveOriginal: boolean;
-      prepare?: (dir: string) => Promise<string>;
-    }
-  ): Promise<{ agentId: string; workspaceId: string }> {
+  private async connectNow(paseo: PaseoApi, input: ConnectionInput): Promise<Connection> {
     const chat = (await paseo.agents.ref(input.agentId).refresh())?.agent;
     if (!chat) throw new UserError("That chat no longer exists.");
     if (!this.isChat(chat.cwd)) throw new UserError("Only quick chats can be connected to a project.");
@@ -174,8 +166,14 @@ export class Chats {
       throw new UserError("Waiting for you to allow or deny something. Answer it first.");
     }
 
-    const workspace = (await listWorkspaces(paseo)).find((entry) => entry.id === input.workspaceId);
-    if (!workspace || workspace.archivingAt) throw new UserError("That project isn't open any more.");
+    if ("directory" in input && this.isChat(input.directory)) throw new UserError("Pick a real project.");
+    // A folder becomes a workspace only after the source chat is ready.
+    const workspaceId = "workspaceId" in input
+      ? input.workspaceId
+      : (await paseo.workspaces.open({ cwd: input.directory })).id;
+    const workspace = (await listWorkspaces(paseo)).find((entry) => entry.id === workspaceId);
+    if (!workspace || workspace.archivingAt || workspace.internal || workspace.background)
+      throw new UserError("That project isn't open any more.");
     const directory = workspaceDir(workspace);
     if (this.isChat(directory)) throw new UserError("Pick a real project.");
 
@@ -203,7 +201,7 @@ export class Chats {
         ...(chat.thinkingOptionId ? { thinkingOptionId: chat.thinkingOptionId } : {}),
       },
       title: chat.title?.trim() || "Chat",
-      prompt: connectPrompt(transcript, directory),
+      prompt: connectPrompt(transcript, directory, !!input.prepare),
       idempotencyKey: `quick-chat.connect.${chat.id}.${workspace.id}`,
       labels: { [CONNECTED_FROM_LABEL]: chat.id },
     });

@@ -71,7 +71,10 @@ export function buildTranscript(timeline: readonly AgentTimelineItem[], limit = 
 }
 
 /** The first message of the agent that continues a chat in a project. */
-export function connectPrompt(transcript: string, projectDirectory: string): string {
+export function connectPrompt(transcript: string, projectDirectory: string, advanced = false): string {
+  const files = advanced
+    ? "Earlier files were created in a scratch folder. Check the project for any transferred copies."
+    : "Files from the earlier chat remain in its scratch folder. No files were copied to this project.";
   const chat = transcript || "(The chat had no messages yet.)";
   return `This conversation started as a general chat with no project. The user has now connected it to the project in
 ${projectDirectory}, which is your working directory. Here is the chat so far, oldest first:
@@ -80,6 +83,6 @@ ${CHAT_START}
 ${chat}
 ${CHAT_END}
 
-Earlier files were created in a scratch folder. Check the project for any transferred copies.
+${files}
 Carry on from where the chat left off. Look at the project before changing anything, and reply briefly to confirm you have the context.`;
 }

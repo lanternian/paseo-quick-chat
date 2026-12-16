@@ -1387,7 +1387,7 @@ export function TransferView({
             <Icon name="ArrowLeft" size={16} color={colors.foreground} />
           </Pressable>
           <View style={styles.headerTitleStack}>
-            <Text style={[styles.pageTitle, { color: colors.foreground }]}>Connect to folder</Text>
+            <Text style={[styles.pageTitle, { color: colors.foreground }]}>Connect to project</Text>
             <Text style={[styles.headerSubtitle, { color: colors.foregroundMuted }]} numberOfLines={1}>
               {conversationTitle}
             </Text>

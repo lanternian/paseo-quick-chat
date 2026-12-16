@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.8.0 (2026-12-16)
+
+- Open Connect to project in a composer popover. Pick a project or folder to connect immediately with messages and tool summaries.
+- Turn on Advanced options before picking a destination for previews, file transfer and archive controls. Use the available screen space for the review.
+- Keep paginated history and archive preferences. Ignore stale folder results and guard against duplicate submissions.
+
 ## 0.7.0 (2026-12-16)
 
 - Show only Quick Chat sessions in the conversation center. Keep date grouping, sorting and pins when upgrading from a project view.

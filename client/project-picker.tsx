@@ -1,9 +1,8 @@
-import { Transfer } from "./transfer";
 import type { PluginClientContext } from "@getpaseo/plugin/client";
-import { Icon, ScrollView, TextInput } from "@getpaseo/plugin/client/ui";
+import { Icon, ScrollView, TextInput, useToast } from "@getpaseo/plugin/client/ui";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { ActivityIndicator, Platform, Pressable, Text, View } from "react-native";
-import { findFolders, listProjects, type ProjectChoice } from "../shared/rpc";
+import { connectDirect, findFolders, listProjects, type ChatTarget, type ProjectChoice } from "../shared/rpc";
 import { describe, type Theme } from "./ui";
 
 type Rpc = PluginClientContext["rpc"];
@@ -12,14 +11,14 @@ const MAX_SHOWN = 30;
 const SEARCH_DELAY_MS = 200;
 // Short enough that header, search, list and key hints all fit in the composer popover, which
 // otherwise scrolls as a whole and hides the hints.
-const LIST_HEIGHT = 260;
+const LIST_HEIGHT = 220;
 
 interface Row {
   key: string;
   title: string;
   subtitle: string;
   icon: string;
-  target: { workspaceId: string } | { directory: string };
+  target: ChatTarget;
 }
 
 const baseName = (path: string) =>
@@ -43,6 +42,8 @@ export function ProjectPicker({
   hostLabel,
   compact,
   onCancel,
+  startAdvanced = false,
+  onReview,
   onConnected,
   maxShown = MAX_SHOWN,
 }: {
@@ -52,6 +53,8 @@ export function ProjectPicker({
   hostLabel?: string;
   compact?: boolean;
   onCancel?(): void;
+  startAdvanced?: boolean;
+  onReview(target: ChatTarget): void | Promise<void>;
   onConnected(agentId: string): void;
   maxShown?: number;
 }) {
@@ -62,8 +65,10 @@ export function ProjectPicker({
   const [query, setQuery] = useState("");
   const [folders, setFolders] = useState<{ query: string; rows: Row[]; error: string | null } | null>(null);
   const [highlight, setHighlight] = useState(0);
-  const [chosen, choose] = useState<Row>();
-  const busy = null;
+  const toast = useToast();
+  const [advanced, setAdvanced] = useState(startAdvanced);
+  const [busy, setBusy] = useState<string | null>(null);
+  const submitting = useRef(false);
   const input = useRef<{ focus(): void; isFocused?(): boolean } | null>(null);
 
   // The popover moves focus to itself once it has opened (after its animation), so autoFocus, or one
@@ -141,7 +146,7 @@ export function ProjectPicker({
     }));
     // Folders that are already open projects are listed once, as the project.
     const open = projects ?? [];
-    const folderRows = (folders?.rows ?? []).filter(
+    const folderRows = (folders?.query === needle ? folders.rows : []).filter(
       (row) =>
         "directory" in row.target &&
         !open.some((p) => samePath(p.directory, (row.target as { directory: string }).directory))
@@ -152,7 +157,26 @@ export function ProjectPicker({
   const rows = [...projectRows, ...folderRows];
   useEffect(() => setHighlight(0), [needle]);
 
-  const connect = (row: Row) => choose(row);
+  const connect = async (row: Row) => {
+    // Web may emit both Enter and submit before React renders the busy state.
+    if (submitting.current) return;
+    submitting.current = true;
+    try {
+      if (advanced) {
+        await onReview(row.target);
+        return;
+      }
+      setBusy(row.key);
+      const { agentId: destination } = await rpc(connectDirect, { agentId, ...row.target });
+      onConnected(destination);
+    } catch (failure) {
+      toast.show(describe(failure), { variant: "error" });
+    } finally {
+      submitting.current = false;
+      setBusy(null);
+    }
+  };
+
   // The list scrolls on its own, so the row picked with the arrow keys can be kept in view.
   const list = useRef<{ scrollTo(options: { y: number; animated?: boolean }): void } | null>(null);
   const rowFrames = useRef(new Map<number, { y: number; height: number }>());
@@ -176,22 +200,13 @@ export function ProjectPicker({
       event.stopPropagation?.();
       if (rows.length) setHighlight((at) => (at + (key === "ArrowDown" ? 1 : rows.length - 1)) % rows.length);
     } else if (key === "Enter") {
+      event.preventDefault?.();
+      event.stopPropagation?.();
       const row = rows[highlight];
       if (row) void connect(row);
-    } else if (key === "Escape") onCancel?.();
+    } else if (key === "Escape" && !submitting.current) onCancel?.();
   };
 
-  if (chosen)
-    return (
-      <Transfer
-        theme={theme}
-        rpc={rpc}
-        agentId={agentId}
-        target={chosen.target}
-        back={() => choose(undefined)}
-        done={onConnected}
-      />
-    );
   const divider = { height: 1, backgroundColor: colors.border };
   const muted = { color: colors.foregroundMuted, fontSize: 12 };
   const showHints = Platform.OS === "web" && !compact;
@@ -210,8 +225,8 @@ export function ProjectPicker({
       <Pressable
         key={row.key}
         accessibilityRole="button"
-        accessibilityLabel={`Continue in ${row.title}`}
-        accessibilityHint="A new agent there continues this chat"
+        accessibilityLabel={`${advanced ? "Review transfer to" : "Continue in"} ${row.title}`}
+        accessibilityHint={advanced ? "Choose context and files" : "Continue this chat with a project agent"}
         disabled={busy !== null}
         onPress={() => void connect(row)}
         onHoverIn={() => setHighlight(index)}
@@ -304,6 +319,7 @@ export function ProjectPicker({
         {hostLabel ? <Text style={muted}>{hostLabel}</Text> : null}
       </View>
       <TextInput
+        editable={!busy}
         value={query}
         onChangeText={setQuery}
         onKeyPress={onKey}
@@ -328,12 +344,44 @@ export function ProjectPicker({
       />
       <View style={divider} />
       {body}
+      <View style={divider} />
+      <Pressable
+        accessibilityRole="switch"
+        accessibilityLabel="Advanced options"
+        accessibilityState={{ checked: advanced, disabled: !!busy }}
+        disabled={!!busy}
+        onPress={() => {
+          setAdvanced((value) => !value);
+          if (!compact) input.current?.focus();
+        }}
+        style={({ pressed }) => ({
+          flexDirection: "row",
+          alignItems: "center",
+          gap: 10,
+          paddingVertical: 9,
+          paddingHorizontal: 14,
+          backgroundColor: pressed ? colors.surface2 : "transparent",
+        })}
+      >
+        <Icon name="SlidersHorizontal" size={15} color={colors.foregroundMuted} />
+        <View style={{ flex: 1 }}>
+          <Text style={{ color: colors.foreground, fontSize: theme.fontSize?.base ?? 14 }}>Advanced options</Text>
+          <Text style={muted}>{advanced ? "Choose a project to review context and files" : "Off · Messages and tool summaries only"}</Text>
+        </View>
+        <View style={{
+          width: 30, height: 18, borderRadius: 9, padding: 3,
+          alignItems: advanced ? "flex-end" : "flex-start",
+          backgroundColor: advanced ? colors.foreground : colors.border,
+        }}>
+          <View style={{ width: 12, height: 12, borderRadius: 6, backgroundColor: colors.surface0 }} />
+        </View>
+      </Pressable>
       {showHints ? (
         <>
           <View style={divider} />
           <View style={{ flexDirection: "row", gap: 16, paddingHorizontal: 14, paddingVertical: 8 }}>
             {hint("↑↓", "Navigate")}
-            {hint("↵", "Review")}
+            {hint("↵", advanced ? "Review" : "Connect")}
             {onCancel ? hint("Esc", "Close") : null}
           </View>
         </>

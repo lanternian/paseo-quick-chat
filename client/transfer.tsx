@@ -1,8 +1,8 @@
-import { useSettings, type PluginClientContext } from "@getpaseo/plugin/client";
+import { useAgent, useSettings, type PluginClientContext } from "@getpaseo/plugin/client";
 import { useEffect, useState } from "react";
 import { Text, View } from "react-native";
 import { preferences } from "../shared/preferences";
-import { preview, connectChat, files, type Listing, type Request, type Summary } from "../shared/rpc";
+import { preview, connectChat, files, type ChatTarget, type Listing, type Request, type Summary } from "../shared/rpc";
 import { TransferView, type TransferContentOptions } from "./design";
 import { Button, describe, type Theme } from "./ui";
 
@@ -17,11 +17,12 @@ export function Transfer({
   theme: Theme;
   rpc: PluginClientContext["rpc"];
   agentId: string;
-  target: { workspaceId: string } | { directory: string };
+  target: ChatTarget;
   back: () => void;
   done: (id: string) => void;
 }) {
   const prefs = useSettings(preferences);
+  const title = useAgent(agentId, (agent) => agent.title);
   const [listing, setListing] = useState<Listing>();
   const [content, setContent] = useState<TransferContentOptions>({
     includeMessages: true,
@@ -97,7 +98,7 @@ export function Transfer({
   const toggle = (id: string, on: boolean) =>
     setSelected((old) => (on ? [...new Set([...old, id])] : old.filter((x) => x !== id)));
   return (
-    <View style={{ height: 540 }}>
+    <View style={{ flex: 1, backgroundColor: theme.colors.surface0 }}>
       {current?.copies
         .map((c) => (
           <Text key={c.name} style={{ fontSize: 12, color: theme.colors.foregroundMuted }} numberOfLines={1}>
@@ -122,7 +123,7 @@ export function Transfer({
       <TransferView
         ready={!!current && !!listing && !error && prefs.status === "ready"}
         theme={theme}
-        conversationTitle="Quick chat"
+        conversationTitle={title?.trim() || "Quick chat"}
         targetFolderPath={
           result?.data.directory ?? ("directory" in target ? target.directory : "Loading project…")
         }

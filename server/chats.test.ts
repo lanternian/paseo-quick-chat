@@ -1,7 +1,7 @@
 import { mkdtemp, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { CONNECTED_FROM_LABEL, Chats, type PaseoApi } from "./chats";
 
 interface FakeAgent {
@@ -82,6 +82,12 @@ function fakePaseo(options: { providers?: string[]; workspaces?: FakeWorkspace[]
       ref: (agent: string) => agentHandle(agent),
     },
     workspaces: {
+      open: async ({ cwd }: { cwd: string }) => {
+        opened.push(cwd);
+        const id = "folder-" + ++next;
+        workspaces.push(project(id, cwd));
+        return { id };
+      },
       // Like Paseo: background workspaces are only listed when asked for.
       list: async (request?: { filter?: { includeBackground?: boolean } }) => ({
         entries: workspaces.filter((entry) => !entry.archivingAt && (!entry.background || request?.filter?.includeBackground)),
@@ -238,6 +244,63 @@ describe("connecting a chat to a project", () => {
     const retry = await chats.connect(fake.paseo, input);
     expect(new Set([a.agentId, b.agentId, retry.agentId]).size).toBe(1);
     expect(fake.created.filter((entry) => entry.workspaceId === "ws-app")).toHaveLength(1);
+  });
+
+  it("includes earlier pages and tool summaries without raw results on direct connect", async () => {
+    const { fake, chats, chat } = await setup();
+    const ref = fake.paseo.agents.ref;
+    const refetch = vi.fn()
+      .mockResolvedValueOnce({
+        entries: [
+          { item: { type: "tool_call", name: "read", detail: { type: "read", filePath: "plan.md", output: "raw tool data" } } },
+          { item: { type: "assistant_message", text: "Latest answer" } },
+        ],
+        hasOlder: true,
+        startCursor: { seq: 301, epoch: "e" },
+      })
+      .mockResolvedValueOnce({ entries: [{ item: { type: "user_message", text: "Opening question" } }], hasOlder: false });
+    const api = {
+      ...fake.paseo,
+      agents: { ...fake.paseo.agents, ref: (id: string) => ({ ...ref(id), timeline: { refetch } }) },
+    } as unknown as PaseoApi;
+    await chats.connect(api, { agentId: chat.agentId, workspaceId: "ws-app", archiveOriginal: false });
+    expect(refetch).toHaveBeenCalledTimes(2);
+    const prompt = fake.created[0]?.request.prompt;
+    expect(prompt).toMatch(/Opening question[\s\S]*\[read plan.md\][\s\S]*Latest answer/);
+    expect(prompt).not.toContain("raw tool data");
+  });
+
+  it("connects a searched folder once with history and no file transfer", async () => {
+    const { fake, chats, chat } = await setup();
+    const directory = path.join(tmpdir(), "new-project");
+    const input = { agentId: chat.agentId, directory, archiveOriginal: false };
+    const [first, second] = await Promise.all([chats.connect(fake.paseo, input), chats.connect(fake.paseo, input)]);
+    expect(first).toEqual(second);
+    expect(fake.opened.filter((p) => p === directory)).toHaveLength(1);
+    expect(fake.created).toHaveLength(1);
+    expect(fake.created[0]?.request.prompt).toContain("What is a monad?");
+    expect(fake.created[0]?.request.prompt).toContain("No files were copied");
+    expect(fake.agents[0]?.archivedAt).toBeFalsy();
+  });
+
+  it("does not register a folder for a busy chat or a Quick Chat target", async () => {
+    const { fake, chats, chat } = await setup();
+    const input = { agentId: chat.agentId, directory: path.join(scratch, "work"), archiveOriginal: true };
+    await expect(chats.connect(fake.paseo, input)).rejects.toThrow(/real project/);
+    fake.agents[0]!.status = "running";
+    await expect(chats.connect(fake.paseo, { ...input, directory: tmpdir() })).rejects.toThrow(/still replying/i);
+    expect(fake.opened).toEqual([scratch]);
+    expect(fake.created).toHaveLength(0);
+  });
+
+  it("keeps a reviewed transfer separate from a concurrent direct connection", async () => {
+    const { fake, chats, chat } = await setup();
+    const input = { agentId: chat.agentId, workspaceId: "ws-app", archiveOriginal: false };
+    const task = chats.connect(fake.paseo, { ...input, prepare: async () => "Reviewed context" });
+    await expect(chats.connect(fake.paseo, input)).rejects.toThrow(/in progress/);
+    await task;
+    expect(fake.created[0]?.request.prompt).toContain("Reviewed context");
+    expect(fake.created[0]?.request.prompt).not.toContain("What is a monad?");
   });
 
   it("waits for a reply or a permission prompt to finish first", async () => {

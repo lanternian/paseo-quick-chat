@@ -4,6 +4,6 @@ Search and resume quick conversations, pin ongoing work and see which agents nee
 
 New conversations have separate folders. Files shows deliverables and drafts, with text previews and path copying. Open folder runs on the host. Clean removes the contents of work/ only after confirmation.
 
-Connect to project lets you review the context and files that will be sent to a new project agent. Long chats can include a transcript file. Tool results may contain sensitive data. Existing files are skipped. The original chat is archived after success when enabled in settings.
+Select Connect to project and pick a workspace or folder to continue there with messages and tool summaries. To preview the handoff, include files or adjust archiving, turn on Advanced options before choosing the destination. Long chats can include a transcript file. Tool results may contain sensitive data. Existing files are skipped. The original chat is archived after success when enabled in settings.
 
 This fork is maintained at https://github.com/lanternian/paseo-quick-chat and builds on 5h0ov's Quick Chat.

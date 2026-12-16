@@ -27,7 +27,13 @@ Submitting an agent from the Quick Chat project root creates an isolated workspa
 
 Use work/ for intermediate files and outputs/ for deliverables. These folders organize files and do not restrict OS access. Open folder acts on the daemon computer. Text preview reads up to 64,000 bytes. Legacy chats list files attributable to recorded writes. Cleaning work/ removes all its contents, including hidden files, after confirmation. Empty workspace cleanup checks for existing agents and files. Archiving keeps files.
 
-Connect to project previews a text handoff. It reads available history in pages and keeps the opening and recent messages for long prompts. Attach transcript saves the selected history as a text file in the destination. Tool results can include private data. Review before including them. Reasoning, provider state and original permissions stay behind. Only selected files are copied to the project root. Links and common sensitive file names are excluded. Existing names are skipped. Copies may remain after an interrupted transfer. Review the refreshed preview before retrying. The source is archived only after a successful handoff if enabled. Open the original chat’s action menu to look up its linked project chats. Select **Linked chats** to open a destination.
+## Connect to project
+
+Select **Connect to project** above the composer to open the project picker in place. Search open workspaces and folders on the host. Click a result or use the arrow keys and Enter to connect immediately. The command center and conversation list open the same picker on a separate screen.
+
+By default, a project agent receives messages and short tool summaries. Quick Chat reads available history in pages and keeps the opening and recent messages for long prompts. Direct connections skip the file scan and copy no files. The host setting **Archive chats once connected** controls what happens to the original. Connecting to the same workspace again opens the existing linked agent.
+
+Turn on **Advanced options** before choosing a destination to preview the context, select files or adjust archiving for this transfer. **Attach transcript** saves the selected history as a text file in the destination. Tool results can include private data. Review before including them. Reasoning, provider state and original permissions stay behind. Only selected files are copied to the project root. Links and common sensitive file names are excluded. Existing names are skipped. Copies may remain after an interrupted transfer. Review the refreshed preview before retrying. The source is archived only after a successful handoff if enabled. Open the original chat’s action menu to look up its linked project chats. Select **Linked chats** to open a destination.
 
 ## Development
 

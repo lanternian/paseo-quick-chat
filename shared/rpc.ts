@@ -112,10 +112,21 @@ export const summary = z.object({
 });
 export type Summary = z.infer<typeof summary>;
 export const preview = defineRpc({ name: "quick-chat.preview", input: request, output: summary });
+export type ChatTarget = { workspaceId: string } | { directory: string };
+const connection = z.object({ agentId: id, workspaceId: id });
+export const directInput = z.union([
+  z.strictObject({ agentId: id, workspaceId: id }),
+  z.strictObject({ agentId: id, directory: id }),
+]);
+export const connectDirect = defineRpc({
+  name: "quick-chat.connect-direct",
+  input: directInput,
+  output: connection,
+});
 export const connectChat = defineRpc({
   name: "quick-chat.connect",
   input: request.extend({ version: id, archiveOriginal: z.boolean() }),
-  output: z.object({ agentId: id, workspaceId: id }),
+  output: connection,
 });
 
 export const order = defineRpc({

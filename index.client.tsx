@@ -3,7 +3,7 @@ import { QuickSidebar } from "./client/quick-sidebar";
 import { Hub, Launcher, makeFeed } from "./client/center";
 import { location } from "./shared/rpc";
 import { contributePills } from "./client/pills";
-import { CHATS_SCREEN, CONNECT_SCREEN, ConnectScreen } from "./client/screens";
+import { CHATS_SCREEN, CONNECT_SCREEN, ConnectScreen, OPEN_AGENT_SCREEN, OpenAgentScreen } from "./client/screens";
 import { SettingsScreen } from "./client/settings-screen";
 
 export default function contribute(client: PluginClientContext) {
@@ -31,9 +31,20 @@ export default function contribute(client: PluginClientContext) {
       Component: SettingsScreen,
     }),
     client.addScreen({
+      id: OPEN_AGENT_SCREEN,
+      title: "Open project chat",
+      Component: OpenAgentScreen,
+    }),
+    client.addScreen({
       id: CONNECT_SCREEN,
       title: "Connect chat to a project",
-      Component: (props) => <ConnectScreen {...props} rpc={client.rpc} />,
+      Component: (props) => (
+        <ConnectScreen
+          key={JSON.stringify([props.host.id, props.params.agentId, props.params.workspaceId, props.params.directory])}
+          {...props}
+          rpc={client.rpc}
+        />
+      ),
     }),
     client.addCommandCenterItem({
       id: "new-chat",

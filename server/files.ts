@@ -26,7 +26,7 @@ export function safeName(n: string) {
 async function root(dir: string) {
   if (
     !path.isAbsolute(dir) ||
-    (await lstat(dir)).isSymbolicLink() ||
+    !(await lstat(dir)).isDirectory() ||
     path.relative(dir, await realpath(dir)) !== ""
   )
     throw Error("Use an existing folder without links.");
@@ -155,6 +155,16 @@ function picked(t: AgentTimelineItem[], o: Request["options"]) {
   }
   return { items, missing };
 }
+export async function projectDirectory(dir: string, chats: Chats, store: Store) {
+  const directory = await root(dir);
+  const insideSession = Object.values(store.data.sessions).some((session) => {
+    const relative = path.relative(session, directory);
+    return !path.isAbsolute(relative) && relative !== ".." && !relative.startsWith(".." + path.sep);
+  });
+  if (chats.isChat(directory) || insideSession) throw Error("Choose a project outside Quick Chat.");
+  return directory;
+}
+
 export async function prepare(
   p: PaseoApi,
   chats: Chats,
@@ -167,13 +177,8 @@ export async function prepare(
   const target = r.workspaceId
     ? (await listWorkspaces(p)).find((w) => w.id === r.workspaceId && !w.internal && !w.archivingAt)
     : undefined;
-  const directory = await root(target ? workspaceDir(target) : r.directory || "");
-  if (
-    chats.isChat(directory) ||
-    Object.values(store.data.sessions).some((x) => directory.startsWith(x + path.sep)) ||
-    (commit && path.relative(directory, commit.dir) !== "")
-  )
-    throw Error("Choose a project outside Quick Chat.");
+  const directory = await projectDirectory(target ? workspaceDir(target) : r.directory || "", chats, store);
+  if (commit && path.relative(directory, commit.dir) !== "") throw Error("Project folder changed. Review again.");
   const data = await browse(p, r.agentId, chats, store);
   const { items, missing } = picked(await readTimeline(p, r.agentId), r.options);
   const full = buildTranscript(items, Number.MAX_SAFE_INTEGER);
