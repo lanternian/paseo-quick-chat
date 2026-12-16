@@ -62,6 +62,19 @@ it("creates sessions inside the original Quick Chat folder unless overridden", a
   expect(path.dirname(path.dirname(store.data.sessions.w3!))).toBe(project);
   expect(store.data.sessions.w1).toBe(dir);
 });
+it("opens each chat in its own untitled native background workspace", async () => {
+  const create = vi.spyOn(p.workspaces, "create");
+  const sessions = await Promise.all([store.create(p, base, "shared"), store.create(p, base, "shared")]);
+  expect(new Set(sessions.map((s) => s.workspaceId)).size).toBe(2);
+  expect(create).toHaveBeenCalledTimes(2);
+  for (const { workspaceId } of sessions) {
+    expect(create).toHaveBeenCalledWith({
+      source: { kind: "directory", path: store.data.sessions[workspaceId], projectId: "shared" },
+      background: true,
+    });
+  }
+  expect(store.data.sessions.w1).toBe(dir);
+});
 it("isolates concurrent conversations and persists pins", async () => {
   await Promise.all([
     store.create(p, base, "shared"),

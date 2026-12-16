@@ -16,7 +16,8 @@ import {
   type Listing,
 } from "../shared/rpc";
 import { preferences } from "../shared/preferences";
-import { Center, FilesView, SidebarBadge, type ConversationFilter, type ConversationItem } from "./design";
+import { Center } from "./conversation-center";
+import { FilesView, SidebarBadge, type ConversationFilter, type ConversationItem } from "./design";
 import { Button, describe } from "./ui";
 import { CONNECT_SCREEN } from "./screens";
 
@@ -214,7 +215,7 @@ export function Hub({ theme, host, client, navigation, openScreen, feed }: Props
         theme={theme}
         conversations={items}
         projects={Array.from(projects, ([value, label]) => ({ value, label }))}
-        projectScope={view.scope}
+        projectScope={projects.has(view.scope) ? view.scope : undefined}
         onProjectChange={(scope) => setView({ scope })}
         scope={view.scope === "quick" ? "quick" : view.scope === "all" ? "all" : "project"}
         pinsFirst={prefs.status !== "ready" || prefs.values.pinsFirst}

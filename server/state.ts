@@ -68,9 +68,9 @@ export class Store {
     const cwd = path.join(parent, slug);
     await mkdir(cwd);
     await Promise.all(["work", "outputs"].map((n) => mkdir(path.join(cwd, n))));
+    // A directory id is not a user-supplied title. Leave naming to Paseo.
     const w = await p.workspaces.create({
       source: { kind: "directory", path: cwd, projectId },
-      title: "Quick chat · " + slug,
       background: true,
     });
     await this.edit((s) => {
