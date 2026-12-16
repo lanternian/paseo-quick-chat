@@ -69,6 +69,9 @@ export interface CenterProps {
   conversations: ConversationItem[];
   selectedConversationId?: string | null;
   scope: ConversationScope;
+  projects?: SegmentedOption<string>[];
+  projectScope?: string;
+  onProjectChange?: (id: string) => void;
   filter: ConversationFilter;
   sort: ConversationSort;
   groupBy: ConversationGroupBy;
@@ -583,6 +586,9 @@ export function Center({
   conversations,
   selectedConversationId,
   scope,
+  projects,
+  projectScope,
+  onProjectChange,
   filter,
   sort,
   groupBy,
@@ -1287,6 +1293,24 @@ export function Center({
         </View>
       </View>
 
+      {scope === "project" && projects && onProjectChange && (
+        <View style={[styles.toolbar, { borderBottomColor: colors.border }]}>
+          <ScrollView
+            horizontal
+            showsHorizontalScrollIndicator={false}
+            style={{ flexGrow: 0 }}
+            contentContainerStyle={{ alignItems: "center" }}
+          >
+            <SegmentedControl
+              options={[{ value: "project", label: "All projects" }, ...projects]}
+              value={projects.some((p) => p.value === projectScope) ? projectScope! : "project"}
+              onChange={onProjectChange}
+              colors={colors}
+            />
+          </ScrollView>
+        </View>
+      )}
+
       {/* Filter Tabs + Group/Sort Controls */}
       <View style={[styles.filterBar, { borderBottomColor: colors.border, backgroundColor: colors.surface0 }]}>
         <ScrollView
@@ -1357,7 +1381,7 @@ export function Center({
           >
             <Icon name={groupBy === "day" ? "Clock" : "Layers"} size={12} color={colors.foregroundMuted} />
             <Text style={[styles.microControlText, { color: colors.foregroundMuted }]}>
-              {groupBy === "day" ? "Day" : "Project"}
+              {groupBy === "day" ? "By day" : "By project"}
             </Text>
           </Pressable>
 
@@ -3175,7 +3199,8 @@ const styles = StyleSheet.create<Styles>({
     borderWidth: StyleSheet.hairlineWidth,
   },
   segmentedItem: {
-    height: 24,
+    maxWidth: 220,
+    height: 26,
     paddingHorizontal: 9,
     borderRadius: 4,
     borderWidth: StyleSheet.hairlineWidth,

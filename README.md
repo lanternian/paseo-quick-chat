@@ -19,6 +19,8 @@ Only one installation can own the quick-chat ID. When changing sources, save the
 
 ## Files and transfer
 
+The sidebar shows up to four unarchived Quick chats, pinned first and then by recent activity. Select a title to resume, + to start, or the chevron to collapse. Select Quick chats for the full list. Project filters conversations by project, while By project groups the current results.
+
 New chats use background workspaces under one Quick Chat project. Each chat started from this plugin gets a date and random ID under the configured host folder. The default is `$PASEO_HOME/quick-chat/YYYY-MM-DD/<random-id>/`, with `PASEO_HOME` falling back to `~/.paseo`. Changing the folder only affects new chats. Additional agents started inside an existing workspace share its folder.
 
 Use work/ for intermediate files and outputs/ for deliverables. These folders organize files and do not restrict OS access. Open folder acts on the daemon computer. Text preview reads up to 64,000 bytes. Legacy chats list files attributable to recorded writes. Cleaning work/ removes all its contents, including hidden files, after confirmation. Empty workspace cleanup checks for existing agents and files. Archiving keeps files.

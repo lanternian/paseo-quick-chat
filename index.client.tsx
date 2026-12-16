@@ -1,6 +1,6 @@
 import type { PluginClientContext } from "@getpaseo/plugin/client";
-import { SidebarRow } from "@getpaseo/plugin/client/ui";
-import { Badge, Hub, Launcher, makeFeed } from "./client/center";
+import { QuickSidebar } from "./client/quick-sidebar";
+import { Hub, Launcher, makeFeed } from "./client/center";
 import { location } from "./shared/rpc";
 import { contributePills } from "./client/pills";
 import { CHATS_SCREEN, CONNECT_SCREEN, ConnectScreen, OPEN_AGENT_SCREEN, OpenAgentScreen } from "./client/screens";
@@ -22,14 +22,7 @@ export default function contribute(client: PluginClientContext) {
     client.addSidebarHeaderItem({
       id: "chats",
       title: "Quick chats",
-      Component: ({ openScreen, currentScreen }) => (
-        <SidebarRow
-          icon="MessagesSquare"
-          trailing={<Badge feed={feed} />}
-          active={currentScreen?.screenId === CHATS_SCREEN}
-          onPress={() => openScreen({ screenId: CHATS_SCREEN })}
-        />
-      ),
+      Component: (props) => <QuickSidebar key={props.host.id} {...props} feed={feed} />,
     }),
     client.addSettingsScreen({
       id: "preferences",

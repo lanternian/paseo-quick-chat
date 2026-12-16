@@ -1,5 +1,5 @@
 import { useSettings, type PluginClientContext, type PluginScreenProps } from "@getpaseo/plugin/client";
-import { copyText, useToast, ScrollView } from "@getpaseo/plugin/client/ui";
+import { copyText, useToast } from "@getpaseo/plugin/client/ui";
 import { useEffect, useState, useRef, useCallback } from "react";
 import { Text, View } from "react-native";
 import {
@@ -173,7 +173,7 @@ export function Hub({ theme, host, client, navigation, openScreen, feed }: Props
     pins = catalog?.pins ?? [];
   const projects = new Map(rows.filter((r) => !r.quick).map((r) => [r.projectId, r.project]));
   const items: ConversationItem[] = rows
-    .filter((r) => ["quick", "all", "project"].includes(view.scope) || r.projectId === view.scope)
+    .filter((r) => !projects.has(view.scope) || r.projectId === view.scope)
     .map((r) => ({
       id: r.id,
       title: r.title,
@@ -210,22 +210,12 @@ export function Hub({ theme, host, client, navigation, openScreen, feed }: Props
           <Button theme={theme} label="Close" onPress={() => showLinks(undefined)} />
         </View>
       ) : null}
-      {!["quick", "all"].includes(view.scope) ? (
-        <ScrollView horizontal style={{ maxHeight: 46 }} contentContainerStyle={{ paddingHorizontal: 10, gap: 6 }}>
-          {Array.from(projects).map(([id, label]) => (
-            <Button
-              theme={theme}
-              key={id}
-              label={label}
-              disabled={id === view.scope}
-              onPress={() => setView({ scope: id })}
-            />
-          ))}
-        </ScrollView>
-      ) : null}
       <Center
         theme={theme}
         conversations={items}
+        projects={Array.from(projects, ([value, label]) => ({ value, label }))}
+        projectScope={view.scope}
+        onProjectChange={(scope) => setView({ scope })}
         scope={view.scope === "quick" ? "quick" : view.scope === "all" ? "all" : "project"}
         pinsFirst={prefs.status !== "ready" || prefs.values.pinsFirst}
         filter={filter}
