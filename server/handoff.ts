@@ -1,11 +1,10 @@
 import type { AgentTimelineItem } from "@getpaseo/protocol/agent-types";
+import { TRANSCRIPT_LIMIT } from "../shared/transfer";
 
 export type { AgentTimelineItem };
 
 type ToolCall = Extract<AgentTimelineItem, { type: "tool_call" }>;
 
-/** Transcripts longer than this keep the chat's first message and its most recent part. */
-const TRANSCRIPT_LIMIT = 40_000;
 /** How much of that first message is kept. */
 const FIRST_MESSAGE_LIMIT = 6_000;
 

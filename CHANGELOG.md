@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.8.2 (2026-12-16)
+
+- Show unavailable tool outputs and the transcript filename beside their options. Keep the inline history limit in the preview and count the transcript and skipped files in the footer.
+
 ## 0.8.1 (2026-12-16)
 
 - Show saved Paseo projects in Connect to project even when they have no open workspace. Reuse open checkouts and keep worktrees available separately.

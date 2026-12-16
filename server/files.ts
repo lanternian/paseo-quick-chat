@@ -2,6 +2,7 @@ import { lstat, readdir, open, realpath, rm, rmdir, copyFile, writeFile, constan
 import path from "node:path";
 import { createHash } from "node:crypto";
 import type { Listing, Request, Summary } from "../shared/rpc";
+import { TRANSCRIPT_ID } from "../shared/transfer";
 import type { PaseoApi, Chats } from "./chats";
 import { workspaceDir, listWorkspaces } from "./chats";
 import { readTimeline } from "./history";
@@ -172,7 +173,7 @@ export async function prepare(
   r: Request,
   commit?: { dir: string; version: string }
 ): Promise<Summary> {
-  if (r.options.files.some((f) => f.name === "@transcript")) throw Error("Reserved file name");
+  if (r.options.files.some((f) => f.name === TRANSCRIPT_ID)) throw Error("Reserved file name");
   if (!!r.workspaceId === !!r.directory) throw Error("Choose one target");
   const target = r.workspaceId
     ? (await listWorkspaces(p)).find((w) => w.id === r.workspaceId && !w.internal && !w.archivingAt)
@@ -188,12 +189,12 @@ export async function prepare(
   const stamps: number[] = [];
   const names = new Set<string>();
   const selections = [...r.options.files];
-  if (r.options.full) selections.push({ name: "@transcript", as: r.options.transcriptName });
+  if (r.options.full) selections.push({ name: TRANSCRIPT_ID, as: r.options.transcriptName });
   for (const f of selections) {
     const dest = path.join(directory, safeName(f.as));
     if (names.has(dest.toLowerCase())) throw Error("Duplicate destination: " + f.as);
     names.add(dest.toLowerCase());
-    if (f.name !== "@transcript") {
+    if (f.name !== TRANSCRIPT_ID) {
       if (!data.files.some((x) => x.name === f.name)) throw Error("File unavailable: " + f.name);
       const s = await regular(data.root, f.name);
       sources.set(f.name, s.path);
@@ -216,7 +217,7 @@ export async function prepare(
     for (const c of copies) {
       if (c.conflict) continue;
       const dest = path.join(directory, c.as);
-      if (c.name === "@transcript") await writeFile(dest, full, { flag: "wx" });
+      if (c.name === TRANSCRIPT_ID) await writeFile(dest, full, { flag: "wx" });
       else {
         await regular(data.root, c.name);
         await copyFile(sources.get(c.name)!, dest, constants.COPYFILE_EXCL);

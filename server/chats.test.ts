@@ -283,6 +283,8 @@ describe("connecting a chat to a project", () => {
     const copy = fake.created.find((entry) => entry.workspaceId === "ws-app")!.request;
     expect(copy.prompt).toContain("A monoid in the category of endofunctors.");
     expect(copy.prompt).toContain("my-app");
+    expect(copy.title).toBe("What is a monad?");
+    expect(fake.workspaces.find((w) => w.id === "ws-app")?.title).toBeUndefined();
     expect(copy.labels).toEqual({ [CONNECTED_FROM_LABEL]: chat.agentId });
     expect((copy.config as { systemPrompt?: string }).systemPrompt).toBeUndefined();
     expect(fake.agents.find((agent) => agent.id === chat.agentId)!.archivedAt).toBeTruthy();

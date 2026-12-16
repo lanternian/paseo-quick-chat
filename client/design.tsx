@@ -9,6 +9,8 @@ import {
   type ViewStyle,
 } from "react-native";
 import { Icon, ScrollView, TextInput } from "@getpaseo/plugin/client/ui";
+import type { Summary } from "../shared/rpc";
+import { transferNotes } from "./transfer-notes";
 
 /* ============================================================================
  * Theme & Shared Types
@@ -137,15 +139,6 @@ export interface TransferContentOptions {
   attachTranscript: boolean;
 }
 
-export interface TransferTruncationInfo {
-  isTruncated: boolean;
-  includedChars?: number;
-  totalChars?: number;
-  omittedMessages?: number;
-  omittedToolOutputs?: number;
-  reason?: string;
-}
-
 export type TransferConflictResolution = "rename" | "overwrite" | "skip";
 
 export interface TransferFileSelection {
@@ -167,12 +160,12 @@ export interface TransferViewProps {
   targetFolderPath: string;
   targetOptions?: TransferTargetOption[];
   contentOptions: TransferContentOptions;
-  previewText: string;
-  truncation?: TransferTruncationInfo;
+  preview: Summary | null;
   files: TransferFileSelection[];
   archiveAfterTransfer: boolean;
   isConnecting?: boolean;
   errorMessage?: string | null;
+  onRetry: () => void;
 
   onTargetFolderChange: (path: string) => void;
   onBrowseTargetFolder?: () => void;
@@ -931,12 +924,12 @@ export function TransferView({
   targetFolderPath,
   targetOptions,
   contentOptions,
-  previewText,
-  truncation,
+  preview,
   files,
   archiveAfterTransfer,
   isConnecting = false,
   errorMessage,
+  onRetry,
   onTargetFolderChange,
   onBrowseTargetFolder,
   onContentOptionsChange,
@@ -961,6 +954,8 @@ export function TransferView({
   };
 
   const selectedFilesCount = useMemo(() => files.filter((f) => f.selected).length, [files]);
+  const previewText = preview?.text ?? (errorMessage ? "Preview unavailable." : "Preparing preview…");
+  const notes = preview && transferNotes(preview);
 
   const unresolvedConflictsCount = useMemo(() => files.filter((f) => isFileConflictUnresolved(f)).length, [files]);
 
@@ -992,15 +987,16 @@ export function TransferView({
         label="Transfer preview"
         colors={colors}
         rightAccessory={
-          truncation?.includedChars !== undefined ? (
+          preview ? (
             <Text style={[styles.sectionMetaLabel, styles.tabularText, { color: colors.foregroundMuted }]}>
-              {formatCompactCount(truncation.includedChars)} chars
+              {formatCompactCount(preview.text.length)}
+              {preview.truncated ? ` of ${formatCompactCount(preview.length)}` : ""} chars
             </Text>
           ) : null
         }
       />
 
-      {truncation?.isTruncated ? (
+      {notes?.limit ? (
         <View
           style={[
             styles.truncationBanner,
@@ -1010,26 +1006,10 @@ export function TransferView({
             },
           ]}
         >
-          <Icon name="AlertTriangle" size={13} color={colors.statusDanger} />
-          <View style={styles.truncationBannerBody}>
-            <Text style={[styles.truncationTitle, { color: colors.foreground }]}>
-              Context truncated to fit transfer limit
-            </Text>
-            <Text style={[styles.truncationDetails, styles.tabularText, { color: colors.foregroundMuted }]}>
-              {[
-                truncation.includedChars !== undefined && truncation.totalChars !== undefined
-                  ? `${formatCompactCount(truncation.includedChars)} / ${formatCompactCount(
-                      truncation.totalChars
-                    )} chars`
-                  : null,
-                truncation.omittedMessages ? `${truncation.omittedMessages} messages omitted` : null,
-                truncation.omittedToolOutputs ? `${truncation.omittedToolOutputs} tool outputs trimmed` : null,
-                truncation.reason ?? null,
-              ]
-                .filter(Boolean)
-                .join(" · ")}
-            </Text>
-          </View>
+          <Icon name="Info" size={14} color={colors.foregroundMuted} />
+          <Text style={[styles.truncationDetails, { color: colors.foregroundMuted }]}>
+            {notes.limit}
+          </Text>
         </View>
       ) : null}
 
@@ -1155,7 +1135,7 @@ export function TransferView({
           <ToggleOptionRow
             icon="MessageSquare"
             title="Messages"
-            description="Include user prompts and assistant replies"
+            description="Include your messages and the assistant’s replies"
             value={contentOptions.includeMessages}
             onChange={(val) => updateContentOption("includeMessages", val)}
             colors={colors}
@@ -1164,7 +1144,7 @@ export function TransferView({
           <ToggleOptionRow
             icon="Wrench"
             title="Tool summaries"
-            description="Carry concise summaries of tool invocations"
+            description="List actions such as files read and commands run"
             value={contentOptions.includeToolSummaries}
             onChange={(val) => updateContentOption("includeToolSummaries", val)}
             colors={colors}
@@ -1173,7 +1153,8 @@ export function TransferView({
           <ToggleOptionRow
             icon="Terminal"
             title="Tool outputs"
-            description="Include available results. Review for sensitive content."
+            description="Include results and logs. Check for sensitive data."
+            detail={notes?.outputs}
             value={contentOptions.includeToolOutputs}
             onChange={(val) => updateContentOption("includeToolOutputs", val)}
             colors={colors}
@@ -1182,7 +1163,8 @@ export function TransferView({
           <ToggleOptionRow
             icon="Paperclip"
             title="Attach transcript"
-            description="Save all selected history as a project text file"
+            description="Save the selected history as a text file in the project"
+            detail={notes?.transcript}
             value={contentOptions.attachTranscript}
             onChange={(val) => updateContentOption("attachTranscript", val)}
             colors={colors}
@@ -1260,7 +1242,7 @@ export function TransferView({
                       >
                         {file.category === "output" ? "Output" : "Work"}
                       </Text>
-                      {showConflictControls ? (
+                      {file.hasConflict ? (
                         <View style={styles.conflictBadge}>
                           <Icon name="AlertCircle" size={11} color={colors.statusDanger} />
                           <Text style={[styles.conflictBadgeText, { color: colors.statusDanger }]}>Exists</Text>
@@ -1407,6 +1389,9 @@ export function TransferView({
         >
           <Icon name="AlertCircle" size={14} color={colors.statusDanger} />
           <Text style={[styles.errorBannerText, { color: colors.statusDanger }]}>{errorMessage}</Text>
+          <Pressable accessibilityRole="button" onPress={onRetry} hitSlop={6}>
+            <Text style={[styles.secondaryBtnLabel, { color: colors.foreground }]}>Retry</Text>
+          </Pressable>
         </View>
       ) : null}
 
@@ -1483,7 +1468,7 @@ export function TransferView({
                 } to resolve`
               : targetFolderPath.trim().length === 0
               ? "Choose a target folder"
-              : `${selectedFilesCount} ${selectedFilesCount === 1 ? "file" : "files"} selected`}
+              : notes?.files}
           </Text>
         </View>
 
@@ -1513,12 +1498,13 @@ interface ToggleOptionRowProps {
   icon: string;
   title: string;
   description: string;
+  detail?: string;
   value: boolean;
   onChange: (next: boolean) => void;
   colors: QuickChatThemeColors;
 }
 
-function ToggleOptionRow({ icon, title, description, value, onChange, colors }: ToggleOptionRowProps) {
+function ToggleOptionRow({ icon, title, description, detail, value, onChange, colors }: ToggleOptionRowProps) {
   return (
     <Pressable
       accessibilityRole="switch"
@@ -1534,9 +1520,10 @@ function ToggleOptionRow({ icon, title, description, value, onChange, colors }: 
       </View>
       <View style={styles.toggleOptionCopy}>
         <Text style={[styles.toggleOptionTitle, { color: colors.foreground }]}>{title}</Text>
-        <Text style={[styles.toggleOptionDesc, { color: colors.foregroundMuted }]} numberOfLines={2}>
+        <Text style={[styles.toggleOptionDesc, { color: colors.foregroundMuted }]}>
           {description}
         </Text>
+        {detail ? <Text style={[styles.toggleOptionDesc, { color: colors.foregroundMuted }]}>{detail}</Text> : null}
       </View>
       <NativeToggle value={value} onValueChange={onChange} colors={colors} accessibilityLabel={title} />
     </Pressable>
@@ -1664,8 +1651,6 @@ interface Styles {
   conflictRenameInput: TextStyle;
   conflictValidationText: TextStyle;
   truncationBanner: ViewStyle;
-  truncationBannerBody: ViewStyle;
-  truncationTitle: TextStyle;
   truncationDetails: TextStyle;
   transferPreviewReader: ViewStyle;
   transferPreviewScrollWide: ViewStyle;
@@ -2268,19 +2253,10 @@ const styles = StyleSheet.create<Styles>({
     paddingVertical: 9,
     borderBottomWidth: StyleSheet.hairlineWidth,
   },
-  truncationBannerBody: {
+  truncationDetails: {
     flex: 1,
-    minWidth: 0,
-    gap: 2,
-  },
-  truncationTitle: {
     fontSize: 12,
     lineHeight: 16,
-    fontWeight: "600",
-  },
-  truncationDetails: {
-    fontSize: 11,
-    lineHeight: 15,
   },
   transferPreviewReader: {
     marginHorizontal: 16,
