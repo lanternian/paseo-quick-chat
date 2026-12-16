@@ -1,6 +1,5 @@
 import type { PluginClientContext, PluginScreenProps } from "@getpaseo/plugin/client";
 import { ScrollView } from "@getpaseo/plugin/client/ui";
-import { useEffect } from "react";
 import { Text, View } from "react-native";
 import { ProjectPicker } from "./project-picker";
 import { useText } from "./ui";
@@ -8,22 +7,7 @@ import { useText } from "./ui";
 type Rpc = PluginClientContext["rpc"];
 
 export const CHATS_SCREEN = "chats";
-export const OPEN_AGENT_SCREEN = "open-agent";
 export const CONNECT_SCREEN = "connect";
-
-/** Popovers and commands can't navigate, but a screen can: this one just forwards to the agent. */
-export function OpenAgentScreen({ theme, params, navigation }: PluginScreenProps) {
-  const text = useText(theme);
-  const agentId = params.agentId;
-  useEffect(() => {
-    if (agentId) navigation?.openAgent({ agentId });
-  }, [agentId, navigation]);
-  return (
-    <View style={{ padding: 20 }}>
-      <Text style={text.muted}>{agentId ? "Opening the agent…" : "Nothing to open."}</Text>
-    </View>
-  );
-}
 
 export function ConnectScreen({ theme, layout, host, params, navigation, rpc }: PluginScreenProps & { rpc: Rpc }) {
   const text = useText(theme);

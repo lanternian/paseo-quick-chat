@@ -1,20 +1,14 @@
 import type { PluginClientContext } from "@getpaseo/plugin/client";
-import { QuickSidebar, createSelection } from "./client/quick-sidebar";
+import { QuickSidebar } from "./client/quick-sidebar";
 import { Hub, Launcher, makeFeed } from "./client/center";
 import { location } from "./shared/rpc";
 import { contributePills } from "./client/pills";
-import { CHATS_SCREEN, CONNECT_SCREEN, ConnectScreen, OPEN_AGENT_SCREEN, OpenAgentScreen } from "./client/screens";
+import { CHATS_SCREEN, CONNECT_SCREEN, ConnectScreen } from "./client/screens";
 import { SettingsScreen } from "./client/settings-screen";
 
 export default function contribute(client: PluginClientContext) {
   const feed = makeFeed(client);
-  const selection = createSelection();
   const cleanups = [
-    client.addComposerPillItem?.({
-      id: "visible-chat",
-      title: "Quick chats",
-      Component: selection.VisibleAgent,
-    }) ?? (() => {}),
     client.addScreen({
       id: CHATS_SCREEN,
       title: "Quick chats",
@@ -28,7 +22,7 @@ export default function contribute(client: PluginClientContext) {
     client.addSidebarHeaderItem({
       id: "chats",
       title: "Quick chats",
-      Component: (props) => <QuickSidebar selection={selection} key={props.host.id} {...props} feed={feed} />,
+      Component: QuickSidebar,
     }),
     client.addSettingsScreen({
       id: "preferences",
@@ -36,7 +30,6 @@ export default function contribute(client: PluginClientContext) {
       icon: "MessagesSquare",
       Component: SettingsScreen,
     }),
-    client.addScreen({ id: OPEN_AGENT_SCREEN, title: "Opening…", Component: OpenAgentScreen }),
     client.addScreen({
       id: CONNECT_SCREEN,
       title: "Connect chat to a project",

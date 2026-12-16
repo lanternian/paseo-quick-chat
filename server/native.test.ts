@@ -47,7 +47,7 @@ it("keeps the complete native submission, including naming context and attachmen
   const cwd = draft!.source.path;
   expect(path.dirname(path.dirname(cwd))).toBe(custom);
   expect(await readdir(cwd)).toEqual(["outputs", "work"]);
-  expect(draft).toEqual({ ...request, source: { ...request.source, path: cwd }, background: true });
+  expect(draft).toStrictEqual({ ...request, source: { ...request.source, path: cwd } });
   expect(request.source.path).toBe(chats.directory);
   expect(store.data.sessions).toEqual({});
   expect(chats.noteFor(cwd)).toContain("general chat");
@@ -61,6 +61,13 @@ it("keeps the complete native submission, including naming context and attachmen
   await reloaded.ready();
   expect(reloaded.data.sessions).toEqual({ created: cwd });
   expect(reloaded.owns(cwd)).toBe(true);
+});
+
+it("preserves explicit foreground visibility while allocating an isolated directory", async () => {
+  const { native, api, request } = setup();
+  const draft = await native.before({ ...request, background: false }, api);
+  expect(draft?.background).toBe(false);
+  expect(draft!.source.path).not.toBe(request.source.path);
 });
 
 it("keeps concurrent submissions separate even if they finish in reverse order", async () => {

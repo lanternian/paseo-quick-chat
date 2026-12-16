@@ -179,15 +179,15 @@ describe("the chats workspace", () => {
     const ids = await Promise.all([chats.openWorkspace(fake.paseo), chats.openWorkspace(fake.paseo), chats.openWorkspace(fake.paseo)]);
     expect(new Set(ids).size).toBe(1);
     expect(fake.opened).toEqual([scratch]);
-    // Hidden from the sidebar's project list.
-    expect(fake.workspaces.find((entry) => entry.id === ids[0])).toMatchObject({ background: true, title: "Quick chats" });
+    expect(fake.workspaces.find((entry) => entry.id === ids[0])).toMatchObject({ background: false, title: "Quick chats" });
     expect((await stat(scratch)).isDirectory()).toBe(true);
   });
 
-  it("reuses a hidden workspace for the folder but not a visible one", async () => {
-    // A visible one (from an earlier version, or opened by hand) would show up as a project.
-    const fake = fakePaseo({ workspaces: [project("ws-visible", scratch), { ...project("ws-hidden", scratch), background: true }] });
-    expect(await new Chats(scratch, () => undefined).openWorkspace(fake.paseo)).toBe("ws-hidden");
+  it.each([true, false])("keeps the existing root and its visibility (background %s)", async (background) => {
+    const root = project("ws-root", scratch, { background, title: "My chats" });
+    const fake = fakePaseo({ workspaces: [root] });
+    expect(await new Chats(scratch, () => undefined).openWorkspace(fake.paseo)).toBe("ws-root");
+    expect(root).toMatchObject({ background, title: "My chats" });
     expect(fake.opened).toEqual([]);
   });
 

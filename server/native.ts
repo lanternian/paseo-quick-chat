@@ -28,7 +28,7 @@ export function nativeChats(directory: string, store: Store, scratchRoot: () => 
     const now = Date.now();
     for (const [dir, item] of pending) if (item.expires < now) pending.delete(dir);
     pending.set(cwd, { projectId: source.projectId, expires: now + 30 * 60_000 });
-    return { ...request, source: { ...source, path: cwd }, background: true };
+    return { ...request, source: { ...source, path: cwd } };
   }
 
   async function after(workspace: Pick<PluginHookWorkspace, "id" | "projectId" | "cwd">) {

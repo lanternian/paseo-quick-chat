@@ -244,24 +244,17 @@ export class Chats {
   private async findOrCreateWorkspace(paseo: PaseoApi): Promise<string> {
     // Recreated every time: someone may have deleted the folder since the last chat.
     await mkdir(this.scratchDir, { recursive: true });
-    // A background workspace: opened by the plugin, but not listed as a project in the sidebar.
+    // Reuse old background roots and visible roots without changing their name or visibility.
     const found = (await listWorkspaces(paseo, true)).find(
-      (workspace) =>
-        workspace.background && !workspace.archivingAt && samePath(workspaceDir(workspace), this.scratchDir)
+      (workspace) => !workspace.archivingAt && samePath(workspaceDir(workspace), this.scratchDir)
     );
     if (found) {
-      if (found.title !== WORKSPACE_TITLE)
-        await paseo.workspaces
-          .ref(found.id)
-          .setTitle(WORKSPACE_TITLE)
-          .catch(() => undefined);
       this.log(`Using the Quick chats workspace ${found.id} (${this.scratchDir})`);
       return found.id;
     }
     const created = await paseo.workspaces.create({
       source: { kind: "directory", path: this.scratchDir },
       title: WORKSPACE_TITLE,
-      background: true,
     });
     this.log(`Created the Quick chats workspace ${created.id} (${this.scratchDir})`);
     return created.id;

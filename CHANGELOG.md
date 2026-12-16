@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.6.1 (2026-12-16)
+
+- Use Paseo's native sidebar row. Click Quick chats to open the conversation center or + to start a chat.
+- Leave new workspace visibility to Paseo. Keep existing background chats in the conversation center.
+
 ## 0.6.0 (2026-12-16)
 
 - Open Paseo’s native New workspace composer with Quick Chat selected. Sending the first message creates an isolated background workspace and passes the message to Paseo for naming.
