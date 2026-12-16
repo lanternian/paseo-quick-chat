@@ -110,18 +110,36 @@ export class Chats {
   }
 
   async projects(paseo: PaseoApi): Promise<ProjectChoice[]> {
-    return (await listWorkspaces(paseo))
-      .filter(
-        (workspace) => !workspace.archivingAt && !workspace.internal && !this.isChat(workspaceDir(workspace))
-      )
-      .map((workspace) => ({
+    const [{ projects }, workspaces] = await Promise.all([paseo.projects.list(), listWorkspaces(paseo)]);
+    const choices: ProjectChoice[] = [];
+    const listed = new Set<string>();
+    for (const workspace of workspaces) {
+      const directory = workspaceDir(workspace);
+      if (workspace.archivingAt || workspace.internal || workspace.background || this.isChat(directory)) continue;
+      listed.add(norm(directory));
+      choices.push({
         workspaceId: workspace.id,
         label: projectLabel(workspace),
-        directory: workspaceDir(workspace),
-        shortDirectory: shortPath(workspaceDir(workspace)),
+        directory,
+        shortDirectory: shortPath(directory),
         worktree: workspace.workspaceKind === "worktree",
-      }))
-      .sort((a, b) => a.label.localeCompare(b.label));
+      });
+    }
+    // An open worktree covers its own directory, not the saved project's main checkout.
+    for (const project of projects) {
+      const directory = project.projectRootPath;
+      const key = norm(directory);
+      if (listed.has(key) || this.isChat(directory)) continue;
+      listed.add(key);
+      choices.push({
+        workspaceId: null,
+        label: project.projectCustomName?.trim() || project.projectDisplayName,
+        directory,
+        shortDirectory: shortPath(directory),
+        worktree: false,
+      });
+    }
+    return choices.sort((a, b) => a.label.localeCompare(b.label));
   }
 
   connect(paseo: PaseoApi, input: ConnectionInput): Promise<Connection> {

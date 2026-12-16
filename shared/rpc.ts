@@ -2,7 +2,8 @@ import { defineRpc } from "@getpaseo/plugin";
 import { z } from "zod";
 
 export const ProjectChoiceSchema = z.object({
-  workspaceId: z.string(),
+  /** A registered project without an open workspace is targeted by directory. */
+  workspaceId: z.string().min(1).nullable(),
   /** Project name, then the workspace (branch or worktree) when it isn't the main checkout. */
   label: z.string(),
   directory: z.string(),

@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.8.1 (2026-12-16)
+
+- Show saved Paseo projects in Connect to project even when they have no open workspace. Reuse open checkouts and keep worktrees available separately.
+
 ## 0.8.0 (2026-12-16)
 
 - Open Connect to project in a composer popover. Pick a project or folder to connect immediately with messages and tool summaries.

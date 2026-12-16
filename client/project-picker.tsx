@@ -32,8 +32,8 @@ const samePath = (a: string, b: string) =>
   a.replace(/[\\/]+$/, "").toLowerCase() === b.replace(/[\\/]+$/, "").toLowerCase();
 
 /**
- * Picks where a chat continues: an open project, or any folder on the host (added as a project
- * first). Laid out like Paseo's own pickers: header with the host, search, rows, key hints.
+ * Picks a saved project, an open workspace or a folder on the host.
+ * Only the final connection opens a workspace for a directory.
  */
 export function ProjectPicker({
   theme,
@@ -138,18 +138,18 @@ export function ProjectPicker({
       (p) => !lower || squash(p.label).includes(lower) || squash(p.directory).includes(lower)
     );
     const projectRows: Row[] = matching.slice(0, maxShown).map((p) => ({
-      key: p.workspaceId,
+      key: p.workspaceId ?? `project:${p.directory}`,
       title: p.label,
       subtitle: p.shortDirectory,
       icon: p.worktree ? "GitBranch" : "FolderOpen",
-      target: { workspaceId: p.workspaceId },
+      target: p.workspaceId ? { workspaceId: p.workspaceId } : { directory: p.directory },
     }));
-    // Folders that are already open projects are listed once, as the project.
-    const open = projects ?? [];
+    // A saved project or an open workspace takes precedence over a duplicate folder.
+    const listed = projects ?? [];
     const folderRows = (folders?.query === needle ? folders.rows : []).filter(
       (row) =>
         "directory" in row.target &&
-        !open.some((p) => samePath(p.directory, (row.target as { directory: string }).directory))
+        !listed.some((p) => samePath(p.directory, (row.target as { directory: string }).directory))
     );
     return { projectRows, folderRows };
   }, [projects, folders, needle, maxShown]);
@@ -292,7 +292,7 @@ export function ProjectPicker({
         {rows.length === 0 ? (
           <Text style={{ ...muted, fontSize: 13, paddingHorizontal: 14, paddingVertical: 10 }}>
             {!needle
-              ? "No projects yet. Search for a folder."
+              ? "No other projects available. Search for a folder."
               : folders?.query !== needle
               ? "Searching…"
               : folders.error

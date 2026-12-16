@@ -2,6 +2,7 @@ import { mkdtemp, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { ProjectChoiceSchema } from "../shared/rpc";
 import { CONNECTED_FROM_LABEL, Chats, type PaseoApi } from "./chats";
 
 interface FakeAgent {
@@ -25,6 +26,7 @@ interface FakeWorkspace {
   id: string;
   projectId: string;
   projectDisplayName: string;
+  projectCustomName?: string | null;
   projectRootPath: string;
   workspaceDirectory?: string;
   workspaceKind: string;
@@ -34,7 +36,9 @@ interface FakeWorkspace {
   background?: boolean;
 }
 
-function fakePaseo(options: { providers?: string[]; workspaces?: FakeWorkspace[] } = {}) {
+type FakeProject = Pick<FakeWorkspace, "projectId" | "projectDisplayName" | "projectCustomName" | "projectRootPath">;
+
+function fakePaseo(options: { providers?: string[]; workspaces?: FakeWorkspace[]; projects?: FakeProject[] } = {}) {
   const agents: FakeAgent[] = [];
   const workspaces: FakeWorkspace[] = [...(options.workspaces ?? [])];
   const created: Array<{ workspaceId: string; request: Record<string, unknown> }> = [];
@@ -63,7 +67,7 @@ function fakePaseo(options: { providers?: string[]; workspaces?: FakeWorkspace[]
   });
 
   const paseo = {
-    projects: { list: async () => ({ projects: workspaces }) },
+    projects: { list: async () => ({ projects: options.projects ?? workspaces.filter((w) => !w.archivingAt) }) },
     providers: {
       listAvailable: async () => ({
         providers: (options.providers ?? ["codex", "claude"]).map((provider) => ({ provider, available: true })),
@@ -212,6 +216,53 @@ describe("the no-project note", () => {
     const chats = new Chats(scratch, () => undefined);
     expect(chats.noteFor(path.join(scratch, "sub"))).toMatch(/isn't attached to any project/);
     expect(chats.noteFor(`${scratch}-other`)).toBeNull();
+  });
+});
+
+describe("project picker", () => {
+  it("lists saved projects without opening workspaces and excludes Quick Chat roots and sessions", async () => {
+    const root = path.join(tmpdir(), "app");
+    const custom = path.join(tmpdir(), "custom-session");
+    const fake = fakePaseo({
+      projects: [
+        project("chat", scratch),
+        project("child", path.join(scratch, "other")),
+        project("custom", custom),
+        project("app", root, { projectCustomName: "My app" }),
+        project("docs", path.join(tmpdir(), "docs")),
+      ],
+    });
+    const chats = new Chats(scratch, () => {}, (cwd) => cwd === custom);
+    const choices = ProjectChoiceSchema.array().parse(await chats.projects(fake.paseo));
+    expect(choices).toMatchObject([
+      { label: "docs", workspaceId: null, worktree: false },
+      { label: "My app", workspaceId: null, directory: root, worktree: false },
+    ]);
+    expect(fake.opened).toEqual([]);
+    expect(fake.workspaces).toEqual([]);
+  });
+
+  it("uses an open checkout once and keeps its worktree independently selectable", async () => {
+    const root = path.join(tmpdir(), "repo");
+    const checkout = project("main", root, { workspaceKind: "checkout" });
+    const branch = project("feature", root, {
+      projectId: checkout.projectId, workspaceDirectory: root + "-feature", workspaceKind: "worktree", name: "feature",
+    });
+    const fake = fakePaseo({
+      projects: [{ ...checkout, projectRootPath: root + path.sep }],
+      workspaces: [branch, checkout],
+    });
+    const chats = new Chats(scratch);
+    expect(await chats.projects(fake.paseo)).toMatchObject([
+      { workspaceId: "main", directory: root, worktree: false },
+      { workspaceId: "feature", label: "repo · feature", directory: root + "-feature", worktree: true },
+    ]);
+    fake.workspaces.pop();
+    expect(await chats.projects(fake.paseo)).toMatchObject([
+      { workspaceId: null, directory: root + path.sep, worktree: false },
+      { workspaceId: "feature", worktree: true },
+    ]);
+    expect(fake.opened).toEqual([]);
   });
 });
 

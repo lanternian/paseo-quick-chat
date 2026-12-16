@@ -112,6 +112,7 @@ export default function contribute(server: PluginServerContext) {
   server.handle(listProjects, async (_input, { paseo }) => {
     // The picker is opening: start listing folders, so its first search doesn't wait.
     folders.warm();
+    await store.ready();
     return { projects: await chats.projects(paseo) };
   });
   server.handle(findFolders, async ({ query }) => {
