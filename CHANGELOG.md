@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.7.0 (2026-12-16)
+
+- Show only Quick Chat sessions in the conversation center. Keep date grouping, sorting and pins when upgrading from a project view.
+- Query chat directories on refresh and look up linked project chats when the action menu opens.
+
 ## 0.6.1 (2026-12-16)
 
 - Use Paseo's native sidebar row. Click Quick chats to open the conversation center or + to start a chat.

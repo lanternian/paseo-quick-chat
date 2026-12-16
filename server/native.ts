@@ -43,5 +43,5 @@ export function nativeChats(directory: string, store: Store, scratchRoot: () => 
     return store.owns(cwd) || [...pending.keys()].some((dir) => !path.relative(dir, cwd));
   }
 
-  return { before, after, owns };
+  return { before, after, owns, pendingDirectories: () => pending.keys() };
 }

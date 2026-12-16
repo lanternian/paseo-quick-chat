@@ -3,9 +3,9 @@ import { mkdtemp, rm, mkdir, writeFile, readFile, readdir, link } from "node:fs/
 import path from "node:path";
 import { tmpdir } from "node:os";
 import { Store } from "./state";
-import { Chats, type PaseoApi, type Agent } from "./chats";
+import { Chats, CONNECTED_FROM_LABEL, type PaseoApi, type Agent } from "./chats";
 import { prepare, clean, safeName, browse } from "./files";
-import { status, snapshot } from "./catalog";
+import { status, snapshot, linkedChats } from "./catalog";
 import type { Request } from "../shared/rpc";
 import { readTimeline } from "./history";
 
@@ -118,4 +118,79 @@ it("keeps attention separate for each agent", () => {
   expect(status({ status: "running", attentionReason: "permission" } as Agent)).toBe("Needs input");
   expect(status({ status: "idle", requiresAttention: true } as Agent)).toBe("Ready to review");
   expect(status({ status: "error" } as Agent)).toBe("Failed");
+});
+
+it("limits catalog queries to chat roots and excludes project rows and pins", async () => {
+  const legacy = path.join(base, "old");
+  const other = path.join(base, "old-backup");
+  await store.registerSession("w2", await store.allocateDirectory(base));
+  await store.edit((state) => { state.pins = ["project", "archived", "managed"]; });
+  const agents = [
+    { id: "archived", cwd: legacy, archivedAt: "2026-12-01", workspaceId: "gone" },
+    { id: "native", cwd: path.join(legacy, "2026-12-02", "child") },
+    { id: "managed", cwd: dir, workspaceId: "w1" },
+    { id: "project", cwd: other, workspaceId: "work" },
+    { id: "linked", cwd: project, labels: { [CONNECTED_FROM_LABEL]: "managed" } },
+  ];
+  const list = vi.fn(async ({ filter }: { filter: { cwd: string } }) => ({
+    entries: agents.filter((a) => a.cwd === filter.cwd || a.cwd.startsWith(filter.cwd + path.sep))
+      .map((agent) => ({ agent })),
+    pageInfo: {},
+  }));
+  const spaces = vi.fn(async () => ({
+    entries: [
+      { id: "work", workspaceDirectory: other },
+      { id: "w1", workspaceDirectory: dir, background: true },
+      { id: "w2", workspaceDirectory: store.data.sessions.w2, background: true },
+    ], pageInfo: {},
+  }));
+  const api = { agents: { list }, workspaces: { list: spaces } } as unknown as PaseoApi;
+  const result = await snapshot(api, store, chats);
+  expect(list.mock.calls.map(([q]) => q.filter)).toEqual(
+    [legacy, base].map((cwd) => ({ cwd, includeArchived: true, includeBackground: true }))
+  );
+  expect(result.rows.map((a) => a.id)).toEqual(["archived", "native", "managed"]);
+  expect(result.rows[0]?.archived).toBe(true);
+  expect(result.pins).toEqual(["archived", "managed"]);
+  expect(result.empty).toEqual([{ id: "w2", path: store.data.sessions.w2 }]);
+  expect(store.data.pins).toContain("project");
+});
+
+it.each(["all", "prj_old"])("ignores saved scope %s and keeps the sort order and sessions", async (scope) => {
+  const file = path.join(base, "legacy.json");
+  await writeFile(file, JSON.stringify({ ...store.data, pins: ["a"], view: { scope, group: true, sort: "prompt" } }));
+  const saved = new Store(file);
+  await saved.ready();
+  expect(saved.data.view).toEqual({ sort: "prompt" });
+  expect(saved.data.pins).toEqual(["a"]);
+  expect(saved.owns(dir)).toBe(true);
+  await saved.edit((state) => {
+    state.view.sort = "created";
+  });
+  const written = JSON.parse(await readFile(file, "utf8"));
+  expect(written.view).toEqual({ sort: "created", scope: "quick", group: false });
+  expect(written.sessions).toEqual(store.data.sessions);
+  expect(written.pins).toEqual(["a"]);
+});
+
+it("looks up linked destinations by source label, including archived targets on later pages", async () => {
+  const list = vi.fn()
+    .mockResolvedValueOnce({
+      entries: [{ agent: { id: "target", title: "Project" } }],
+      pageInfo: { hasMore: true, nextCursor: "next" },
+    })
+    .mockResolvedValueOnce({
+      entries: [{ agent: { id: "old", title: "Older", archivedAt: "2026-12-01" } }],
+      pageInfo: {},
+    });
+  const targets = await linkedChats({ agents: { list } } as unknown as PaseoApi, "a");
+  expect(targets).toEqual([
+    { id: "target", title: "Project", archived: false },
+    { id: "old", title: "Older", archived: true },
+  ]);
+  expect(list).toHaveBeenCalledTimes(2);
+  for (const [query] of list.mock.calls) {
+    expect(query.filter).toEqual({ labels: { [CONNECTED_FROM_LABEL]: "a" }, includeArchived: true, includeBackground: true });
+  }
+  expect(list.mock.calls[1]?.[0].page.cursor).toBe("next");
 });

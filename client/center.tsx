@@ -5,12 +5,14 @@ import { Text, View } from "react-native";
 import {
   chatProject,
   listChats,
+  listLinkedChats,
   order,
   reveal,
   change,
   files,
   readFile,
   type Catalog,
+  type LinkedChat,
   type ViewPrefs,
   type Row,
   type Listing,
@@ -139,7 +141,8 @@ export function Hub({ theme, host, client, navigation, openScreen, feed }: Props
   const [search, query] = useState("");
   const [filter, filterBy] = useState<ConversationFilter>("all");
   const [folder, show] = useState<Row>();
-  const [links, showLinks] = useState<Row>();
+  const [linked, setLinked] = useState<Record<string, LinkedChat[]>>({});
+  const [links, showLinks] = useState<LinkedChat[]>();
   const [err, error] = useState("");
   const [busy, lock] = useState(false);
   const inflight = useRef(false);
@@ -174,9 +177,8 @@ export function Hub({ theme, host, client, navigation, openScreen, feed }: Props
   };
   const act = (id: string, action: "archive" | "restore" | "pin" | "unpin" | "clean") =>
     void run(() => client.rpc(change, { action, id }));
-  const open = (id: string) => {
-    const row = catalog?.rows.find((x) => x.id === id);
-    if (row?.archived) {
+  const open = (id: string, archived = catalog?.rows.find((x) => x.id === id)?.archived) => {
+    if (archived) {
       void run(async () => {
         await client.rpc(change, { action: "restore", id });
         navigation?.openAgent({ agentId: id, serverId: host.id });
@@ -196,30 +198,23 @@ export function Hub({ theme, host, client, navigation, openScreen, feed }: Props
         clean={() => act(folder.id, "clean")}
       />
     );
-  const view = catalog?.view ?? { scope: "quick", sort: "updated", group: false };
+  const view = catalog?.view ?? { sort: "updated" };
   const setView = (v: Partial<ViewPrefs>) =>
     void run(() => client.rpc(change, { action: "view", view: { ...view, ...v } }));
   const rows = catalog?.rows ?? [],
     pins = catalog?.pins ?? [];
-  const projects = new Map(rows.filter((r) => !r.quick).map((r) => [r.projectId, r.project]));
-  const items: ConversationItem[] = rows
-    .filter((r) => !projects.has(view.scope) || r.projectId === view.scope)
-    .map((r) => ({
-      id: r.id,
-      title: r.title,
-      provider: r.provider + " · " + r.status,
-      status: r.archived ? "archived" : attention(r) ? "attention" : r.status === "Done" ? "done" : "active",
-      scope: r.quick ? "quick" : "project",
-      projectId: r.quick ? null : r.projectId,
-      projectName: r.quick ? null : r.project,
-      pinned: pins.includes(r.id),
-      pinOrder: pins.indexOf(r.id),
-      lastActivityAt: r.updated,
-      lastPromptAt: r.prompt || r.created,
-      createdAt: r.created,
-      lastPromptPreview: r.quick ? "" : r.workspace,
-      linked: r.links.length > 0,
-    }));
+  const items: ConversationItem[] = rows.map((r) => ({
+    id: r.id,
+    title: r.title,
+    provider: r.provider + " · " + r.status,
+    status: r.archived ? "archived" : attention(r) ? "attention" : r.status === "Done" ? "done" : "active",
+    pinned: pins.includes(r.id),
+    pinOrder: pins.indexOf(r.id),
+    lastActivityAt: r.updated,
+    lastPromptAt: r.prompt || r.created,
+    createdAt: r.created,
+    linked: !!linked[r.id]?.length,
+  }));
   return (
     <View style={{ flex: 1, backgroundColor: theme.colors.surface0 }}>
       {draft.error ? <Text style={{ color: theme.colors.statusDanger }}>{draft.error}</Text> : null}
@@ -230,12 +225,15 @@ export function Hub({ theme, host, client, navigation, openScreen, feed }: Props
       ) : null}
       {links ? (
         <View style={{ padding: 10, gap: 6 }}>
-          {links.links.map((id) => (
+          {links.map(({ id, title, archived }) => (
             <Button
               theme={theme}
               key={id}
-              label={rows.find((r) => r.id === id)?.title ?? id}
-              onPress={() => open(id)}
+              label={title}
+              onPress={() => {
+                showLinks(undefined);
+                open(id, archived);
+              }}
             />
           ))}
           <Button theme={theme} label="Close" onPress={() => showLinks(undefined)} />
@@ -244,22 +242,15 @@ export function Hub({ theme, host, client, navigation, openScreen, feed }: Props
       <Center
         theme={theme}
         conversations={items}
-        projects={Array.from(projects, ([value, label]) => ({ value, label }))}
-        projectScope={projects.has(view.scope) ? view.scope : undefined}
-        onProjectChange={(scope) => setView({ scope })}
-        scope={view.scope === "quick" ? "quick" : view.scope === "all" ? "all" : "project"}
         pinsFirst={prefs.status !== "ready" || prefs.values.pinsFirst}
         filter={filter}
         sort={view.sort === "updated" ? "activity" : view.sort}
-        groupBy={view.group ? "project" : "day"}
         searchQuery={search}
         emptyWorkspaceCount={catalog?.empty.length}
         isLoading={!catalog && !err}
         isCleaningUp={busy}
-        onScopeChange={(scope) => setView({ scope })}
         onFilterChange={filterBy}
         onSortChange={(sort) => setView({ sort: sort === "activity" ? "updated" : sort })}
-        onGroupByChange={(group) => setView({ group: group === "project" })}
         onSearchChange={query}
         onCreateNew={draft.launch}
         onSelectConversation={open}
@@ -268,7 +259,13 @@ export function Hub({ theme, host, client, navigation, openScreen, feed }: Props
         onRenameConversation={(id, title) => void run(() => client.rpc(change, { action: "rename", id, title }))}
         onArchiveConversation={(id) => act(id, "archive")}
         onRestoreConversation={open}
-        onLinkProject={(id) => showLinks(rows.find((r) => r.id === id))}
+        onMenuOpen={(id) => {
+          void client.rpc(listLinkedChats, { id }).then(
+            (targets) => setLinked((previous) => ({ ...previous, [id]: targets })),
+            alert
+          );
+        }}
+        onLinkProject={(id) => showLinks(linked[id])}
         onOpenFiles={(id) => show(rows.find((r) => r.id === id))}
         onConnectConversation={(id) => openScreen({ screenId: CONNECT_SCREEN, params: { agentId: id } })}
         onCleanupEmptyWorkspaces={() =>

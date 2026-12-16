@@ -15,7 +15,7 @@ const schema = z.object({
 type State = z.infer<typeof schema>;
 export const home = process.env.PASEO_HOME || path.join(homedir(), ".paseo");
 export class Store {
-  data: State = { version: 1, pins: [], view: { scope: "quick", sort: "updated", group: false }, sessions: {} };
+  data: State = { version: 1, pins: [], view: { sort: "updated" }, sessions: {} };
   private queue: Promise<void> = Promise.resolve();
   constructor(private file = path.join(home, "quick-chat-state", "v1.json")) {
     this.queue = readFile(file, "utf8").then(
@@ -37,7 +37,9 @@ export class Store {
       fn(data);
       await mkdir(path.dirname(this.file), { recursive: true });
       const tmp = this.file + "." + randomUUID();
-      await writeFile(tmp, JSON.stringify(data), { flag: "wx", mode: 0o600 });
+      // The v1 reader in 0.6.1 requires both keys when rolling back.
+      const saved = { ...data, view: { ...data.view, scope: "quick", group: false } };
+      await writeFile(tmp, JSON.stringify(saved), { flag: "wx", mode: 0o600 });
       await rename(tmp, this.file);
       this.data = data;
     });

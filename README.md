@@ -13,13 +13,13 @@ Only one installation can own the quick-chat ID. When changing sources, save the
 
 ## Conversations
 
-- Quick shows the shared legacy folder and isolated sessions. All includes ordinary project chats on the selected host. Project lets you focus on one project. The host remembers scope, grouping, sort order and pins.
+- The conversation center lists only Quick Chat sessions, including the original shared folder and isolated sessions in custom locations. All shows unarchived quick chats. Select Archived for older archived chats. The host remembers sort order and pins.
 - Select the overflow menu to pin, reorder, rename, archive, restore, browse files or connect a project. Rename uses the host Paseo CLI. Restoring an archived chat reloads its provider session.
 - Attention covers failed, waiting-for-input and ready-to-review chats. Live agent notifications trigger refreshes. Opening the list also reloads the host snapshot.
 
 ## Files and transfer
 
-Select Quick chats to open the conversation center. Hover over the row on desktop to reveal +. On compact layouts and mobile, + stays visible. Paseo lists new chats under Workspaces. Earlier background chats remain available in the conversation center. Use the scope menu to switch between Quick chats, all conversations on this host, or a specific project. The sort menu can also group results by project.
+Select Quick chats to open the conversation center. Hover over the row on desktop to reveal +. On compact layouts and mobile, + stays visible. Paseo lists new chats under Workspaces. Earlier background chats remain available in the conversation center. Chats are grouped by date. Sort by recent activity, last prompt or creation date.
 
 New opens Paseo’s native New workspace composer with the Quick Chat project selected. Choose a model, add attachments and send your first message. Closing the draft leaves no per-chat folder or workspace. The first use on a new host can register a shared workspace for the project.
 
@@ -27,7 +27,7 @@ Submitting an agent from the Quick Chat project root creates an isolated workspa
 
 Use work/ for intermediate files and outputs/ for deliverables. These folders organize files and do not restrict OS access. Open folder acts on the daemon computer. Text preview reads up to 64,000 bytes. Legacy chats list files attributable to recorded writes. Cleaning work/ removes all its contents, including hidden files, after confirmation. Empty workspace cleanup checks for existing agents and files. Archiving keeps files.
 
-Connect to project previews a text handoff. It reads available history in pages and keeps the opening and recent messages for long prompts. Attach transcript saves the selected history as a text file in the destination. Tool results can include private data. Review before including them. Reasoning, provider state and original permissions stay behind. Only selected files are copied to the project root. Links and common sensitive file names are excluded. Existing names are skipped. Copies may remain after an interrupted transfer. Review the refreshed preview before retrying. The source is archived only after a successful handoff if enabled.
+Connect to project previews a text handoff. It reads available history in pages and keeps the opening and recent messages for long prompts. Attach transcript saves the selected history as a text file in the destination. Tool results can include private data. Review before including them. Reasoning, provider state and original permissions stay behind. Only selected files are copied to the project root. Links and common sensitive file names are excluded. Existing names are skipped. Copies may remain after an interrupted transfer. Review the refreshed preview before retrying. The source is archived only after a successful handoff if enabled. Open the original chat’s action menu to look up its linked project chats. Select **Linked chats** to open a destination.
 
 ## Development
 

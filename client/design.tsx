@@ -38,11 +38,9 @@ const DEFAULT_COLORS: QuickChatThemeColors = {
   statusDanger: "#D13B3B",
 };
 
-export type ConversationScope = "quick" | "all" | "project";
 export type ConversationStatus = "active" | "attention" | "done" | "archived";
 export type ConversationFilter = "all" | ConversationStatus;
 export type ConversationSort = "activity" | "prompt" | "created";
-export type ConversationGroupBy = "day" | "project";
 
 export interface ConversationItem {
   linked?: boolean;
@@ -50,15 +48,11 @@ export interface ConversationItem {
   title: string;
   provider: string;
   status: ConversationStatus;
-  scope?: "quick" | "project";
   pinned?: boolean;
   pinOrder?: number;
-  projectId?: string | null;
-  projectName?: string | null;
   lastActivityAt: string | number;
   lastPromptAt?: string | number;
   createdAt: string | number;
-  lastPromptPreview?: string;
   fileCount?: number;
   unreadCount?: number;
 }
@@ -68,13 +62,8 @@ export interface CenterProps {
   theme?: QuickChatTheme;
   conversations: ConversationItem[];
   selectedConversationId?: string | null;
-  scope: ConversationScope;
-  projects?: SegmentedOption<string>[];
-  projectScope?: string;
-  onProjectChange?: (id: string) => void;
   filter: ConversationFilter;
   sort: ConversationSort;
-  groupBy: ConversationGroupBy;
   searchQuery: string;
   emptyWorkspaceCount?: number;
   isLoading?: boolean;
@@ -84,10 +73,8 @@ export interface CenterProps {
   /** Set true if `conversations` is already filtered and sorted by the host. */
   disableClientFiltering?: boolean;
 
-  onScopeChange: (scope: ConversationScope) => void;
   onFilterChange: (filter: ConversationFilter) => void;
   onSortChange: (sort: ConversationSort) => void;
-  onGroupByChange: (groupBy: ConversationGroupBy) => void;
   onSearchChange: (query: string) => void;
   onCreateNew: () => void;
   onSelectConversation: (conversationId: string) => void;
@@ -96,7 +83,8 @@ export interface CenterProps {
   onRenameConversation: (conversationId: string, nextTitle: string) => void;
   onArchiveConversation: (conversationId: string) => void;
   onRestoreConversation: (conversationId: string) => void;
-  onLinkProject: (conversationId: string, projectId?: string | null) => void;
+  onMenuOpen: (conversationId: string) => void;
+  onLinkProject: (conversationId: string) => void;
   onOpenFiles: (conversationId: string) => void;
   onConnectConversation: (conversationId: string) => void;
   onCleanupEmptyWorkspaces: () => void;

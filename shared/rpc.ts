@@ -33,25 +33,24 @@ const id = z.string().min(1);
 const row = z.object({
   id,
   workspaceId: z.string(),
-  quick: z.boolean(),
-  owned: z.boolean(),
   title: z.string(),
   provider: z.string(),
-  project: z.string(),
-  projectId: z.string(),
-  workspace: z.string(),
   archived: z.boolean(),
   status: z.enum(["Needs input", "Failed", "Ready to review", "Working", "Waiting", "Done"]),
   updated: z.number(),
   created: z.number(),
   prompt: z.number(),
-  links: z.string().array(),
 });
 export type Row = z.infer<typeof row>;
+const linkedChat = z.object({ id, title: z.string(), archived: z.boolean() });
+export type LinkedChat = z.infer<typeof linkedChat>;
+export const listLinkedChats = defineRpc({
+  name: "quick-chat.links",
+  input: z.object({ id }),
+  output: linkedChat.array(),
+});
 export const view = z.object({
-  scope: z.string(),
   sort: z.enum(["updated", "created", "prompt"]),
-  group: z.boolean(),
 });
 export type ViewPrefs = z.infer<typeof view>;
 export const catalog = z.object({

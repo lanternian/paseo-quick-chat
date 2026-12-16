@@ -180,7 +180,7 @@ export class Chats {
     if (this.isChat(directory)) throw new UserError("Pick a real project.");
 
     // A retry after a timeout or a daemon restart finds the copy it already started.
-    const existing = (await listAgents(paseo, { [CONNECTED_FROM_LABEL]: chat.id })).find(
+    const existing = (await listAgents(paseo, { labels: { [CONNECTED_FROM_LABEL]: chat.id } })).find(
       (agent) => agent.workspaceId === workspace.id
     );
     if (existing) {
@@ -277,12 +277,15 @@ async function defaultModel(paseo: PaseoApi, provider: string): Promise<string |
   }
 }
 
-export async function listAgents(paseo: PaseoApi, labels: Record<string, string>): Promise<Agent[]> {
+export async function listAgents(
+  paseo: PaseoApi,
+  filter: { cwd: string } | { workspaceId: string } | { labels: Record<string, string> }
+): Promise<Agent[]> {
   const agents: Agent[] = [];
   let cursor: string | undefined;
   for (;;) {
     const result = await paseo.agents.list({
-      filter: { includeArchived: true, includeBackground: true, labels },
+      filter: { includeArchived: true, includeBackground: true, ...filter },
       page: { limit: 200, ...(cursor ? { cursor } : {}) },
     });
     for (const { agent } of result.entries) agents.push(agent);
@@ -293,12 +296,12 @@ export async function listAgents(paseo: PaseoApi, labels: Record<string, string>
   return agents;
 }
 
-export async function listWorkspaces(paseo: PaseoApi, includeBackground = false): Promise<Workspace[]> {
+export async function listWorkspaces(paseo: PaseoApi, includeBackground = false, cwd?: string): Promise<Workspace[]> {
   const workspaces: Workspace[] = [];
   let cursor: string | undefined;
   for (;;) {
     const result = await paseo.workspaces.list({
-      ...(includeBackground ? { filter: { includeBackground: true } } : {}),
+      filter: { includeBackground, cwd },
       page: { limit: 200, ...(cursor ? { cursor } : {}) },
     });
     workspaces.push(...result.entries);

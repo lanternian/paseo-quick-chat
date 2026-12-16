@@ -6,7 +6,7 @@ export function contributePills(client: PluginClientContext, feed: ReturnType<ty
   const pills = new Map<string, PluginButtonRegistration>();
   const life = new AbortController();
   const stop = feed.watch((d) => {
-    const chats = d.rows.filter((a) => a.quick && !a.archived && a.workspaceId);
+    const chats = d.rows.filter((a) => !a.archived && a.workspaceId);
     const ids = new Set(chats.map((a) => a.id));
     for (const [id, p] of pills)
       if (!ids.has(id)) {
@@ -38,8 +38,9 @@ export function contributePills(client: PluginClientContext, feed: ReturnType<ty
         }
       }
   });
+  // Only subscribe to changes. The directory-scoped feed supplies the actual rows.
   void client.paseo.agents
-    .list({ filter: { includeBackground: true }, subscribe: {}, signal: life.signal, page: { limit: 200 } })
+    .list({ filter: { includeBackground: true }, subscribe: {}, signal: life.signal, page: { limit: 1 } })
     .then(({ subscription }) => {
       subscription.subscribe({ snapshot: feed.refresh, update: feed.refresh });
     })

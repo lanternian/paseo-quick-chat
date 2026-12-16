@@ -24,51 +24,62 @@ export function status(a: Agent): Row["status"] {
   if (a.backgroundWork?.count) return "Waiting";
   return "Done";
 }
-export async function snapshot(p: PaseoApi, store: Store, chats: Chats): Promise<Catalog> {
+
+// Sessions are allocated under <root>/<date>/<id>. Query each custom root once,
+// then check exact ownership so unrelated folders under it never become chats.
+function chatRoots(directory: string, sessions: Iterable<string>) {
+  const roots = new Set([directory]);
+  for (const cwd of sessions) {
+    const parent = path.dirname(cwd);
+    roots.add(/^\d{4}-\d{2}-\d{2}$/.test(path.basename(parent)) ? path.dirname(parent) : cwd);
+  }
+  return roots;
+}
+
+export async function linkedChats(p: PaseoApi, id: string) {
+  const targets = await listAgents(p, { labels: { [CONNECTED_FROM_LABEL]: id } });
+  return targets.map((a) => ({ id: a.id, title: a.title?.trim() || "Untitled chat", archived: !!a.archivedAt }));
+}
+
+export async function snapshot(
+  p: PaseoApi,
+  store: Store,
+  chats: Chats,
+  pending: Iterable<string> = []
+): Promise<Catalog> {
   await store.ready();
-  const [agents, spaces] = await Promise.all([listAgents(p, {}), listWorkspaces(p, true)]);
-  const byId = new Map(spaces.map((s) => [s.id, s]));
-  const occupied = new Set(agents.map((a) => a.workspaceId));
-  const links = new Map<string, string[]>();
-  function add(a: string, b: string) {
-    links.set(a, [...(links.get(a) ?? []), b]);
-  }
-  for (const a of agents) {
-    const from = a.labels?.[CONNECTED_FROM_LABEL];
-    if (from) {
-      add(from, a.id);
-      add(a.id, from);
-    }
-  }
+  const roots = chatRoots(chats.directory, [...Object.values(store.data.sessions), ...pending]);
+  const results = await Promise.all([...roots].map(async (cwd) => {
+    const [agents, spaces] = await Promise.all([listAgents(p, { cwd }), listWorkspaces(p, true, cwd)]);
+    return { agents, spaces };
+  }));
+  // A custom root may overlap the default directory or an earlier root.
+  const agents = new Map(results.flatMap((r) => r.agents.map((a) => [a.id, a] as const)));
+  const spaces = new Map(results.flatMap((r) => r.spaces.map((w) => [w.id, w] as const)));
+  const occupied = new Set([...agents.values()].map((a) => a.workspaceId));
   const rows: Row[] = [];
-  for (const a of agents) {
-    const w = byId.get(a.workspaceId ?? "");
-    const quick = chats.isChat(a.cwd);
-    if (!quick && (w?.internal || w?.background || (!w && !links.has(a.id)))) continue;
-    const project = quick ? "Quick chats" : w?.projectCustomName || w?.projectDisplayName || path.basename(a.cwd);
+  for (const a of agents.values()) {
+    if (!chats.isChat(a.cwd)) continue;
     rows.push({
       id: a.id,
       workspaceId: a.workspaceId ?? "",
-      quick,
-      owned: store.owns(a.cwd),
       title: a.title?.trim() || "Untitled chat",
       provider: a.provider,
-      project,
-      projectId: quick ? "quick" : w?.projectId || a.cwd,
-      workspace: w?.title || w?.name || "",
       archived: !!a.archivedAt,
       status: status(a),
       updated: Date.parse(a.updatedAt) || 0,
       created: Date.parse(a.createdAt) || 0,
       prompt: Date.parse(a.lastUserMessageAt || "") || 0,
-      links: links.get(a.id) ?? [],
     });
   }
-  const empty = spaces
+  const empty = [...spaces.values()]
     .filter((w) => w.background && !occupied.has(w.id) && store.data.sessions[w.id] === workspaceDir(w))
     .map((w) => ({ id: w.id, path: workspaceDir(w) }));
-  return { rows, pins: store.data.pins, view: store.data.view, empty };
+  const visible = new Set(rows.map((row) => row.id));
+  const pins = store.data.pins.filter((id) => visible.has(id));
+  return { rows, pins, view: store.data.view, empty };
 }
+
 async function rename(id: string, name: string) {
   const args = ["agent", "update", id, "--name", name, "--home", home, "--json"];
   const opts = { timeout: 20000, windowsHide: true };
@@ -92,7 +103,7 @@ export async function mutate(p: PaseoApi, store: Store, id: string, act: string,
     if (
       !w?.background ||
       store.data.sessions[id] !== workspaceDir(w) ||
-      (await listAgents(p, {})).some((a) => a.workspaceId === id)
+      (await listAgents(p, { workspaceId: id })).some((a) => a.workspaceId === id)
     )
       throw Error("Workspace is in use.");
     await clean(workspaceDir(w), true, () => p.workspaces.ref(id).archive());
@@ -118,7 +129,7 @@ export async function mutate(p: PaseoApi, store: Store, id: string, act: string,
     else {
       if (
         !store.owns(agent.cwd) ||
-        (await listAgents(p, {})).some((a) => a.id !== id && !path.relative(a.cwd, agent.cwd))
+        (await listAgents(p, { cwd: agent.cwd })).some((a) => a.id !== id && !path.relative(a.cwd, agent.cwd))
       )
         throw Error("This folder is shared.");
       await clean(agent.cwd, false);

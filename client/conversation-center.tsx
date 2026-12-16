@@ -16,9 +16,6 @@ import type { CenterProps, ConversationFilter, ConversationItem, ConversationSor
  * ========================================================================== */
 
 type ThemeColors = NonNullable<CenterProps["theme"]>["colors"];
-type ConversationScope = CenterProps["scope"];
-type ConversationGroupBy = CenterProps["groupBy"];
-type ProjectOption = NonNullable<CenterProps["projects"]>[number];
 
 interface ConversationGroup {
   key: string;
@@ -57,14 +54,6 @@ const SORT_OPTIONS: ReadonlyArray<{
   { value: "created", label: "Created date", shortLabel: "Created" },
 ];
 
-const GROUP_OPTIONS: ReadonlyArray<{
-  value: ConversationGroupBy;
-  label: string;
-}> = [
-  { value: "day", label: "Day" },
-  { value: "project", label: "Project" },
-];
-
 const SHORT_MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"] as const;
 
 /* ============================================================================
@@ -85,17 +74,6 @@ function resolveColors(theme?: CenterProps["theme"]): ThemeColors {
     border: c.border || DEFAULT_COLORS.border,
     statusDanger: c.statusDanger || DEFAULT_COLORS.statusDanger,
   };
-}
-
-function isSentinelAll(value?: string | null): boolean {
-  const normalized = value?.trim().toLowerCase() ?? "";
-  return (
-    !normalized ||
-    normalized === "all" ||
-    normalized === "__all__" ||
-    normalized === "all projects" ||
-    normalized === "all conversations"
-  );
 }
 
 function toTimestamp(value?: string | number): number {
@@ -176,24 +154,6 @@ function getDayBucket(timestamp: number): {
   return { key: "older", label: "Older", rank: 4 };
 }
 
-function matchesScope(item: ConversationItem, scope: ConversationScope, projectScope?: string): boolean {
-  if (scope === "all") {
-    return true;
-  }
-  const hasProject = Boolean(item.projectId || item.projectName?.trim());
-  if (scope === "quick") {
-    return item.scope === "quick" || (!item.scope && !hasProject);
-  }
-  const isProjectItem = item.scope === "project" || hasProject;
-  if (!isProjectItem) {
-    return false;
-  }
-  if (!isSentinelAll(projectScope)) {
-    return item.projectId === projectScope;
-  }
-  return true;
-}
-
 function matchesFilter(item: ConversationItem, filter: ConversationFilter): boolean {
   if (filter === "all") {
     return item.status !== "archived";
@@ -206,7 +166,7 @@ function matchesSearch(item: ConversationItem, query: string): boolean {
   if (!needle) {
     return true;
   }
-  const haystacks = [item.title, item.provider, item.projectName ?? "", item.lastPromptPreview ?? ""];
+  const haystacks = [item.title, item.provider];
   return haystacks.some((value) => value.toLowerCase().includes(needle));
 }
 
@@ -219,23 +179,16 @@ export function Center({
   theme,
   conversations,
   selectedConversationId,
-  scope,
-  projects,
-  projectScope,
-  onProjectChange,
   filter,
   sort,
-  groupBy,
   searchQuery,
   emptyWorkspaceCount = 0,
   isLoading = false,
   isCleaningUp = false,
   filterCounts,
   disableClientFiltering = false,
-  onScopeChange,
   onFilterChange,
   onSortChange,
-  onGroupByChange,
   onSearchChange,
   onCreateNew,
   onSelectConversation,
@@ -244,6 +197,7 @@ export function Center({
   onRenameConversation,
   onArchiveConversation,
   onRestoreConversation,
+  onMenuOpen,
   onLinkProject,
   onOpenFiles,
   onConnectConversation,
@@ -251,7 +205,6 @@ export function Center({
 }: CenterProps) {
   const colors = resolveColors(theme);
   const [containerWidth, setContainerWidth] = useState(360);
-  const [scopeMenuOpen, setScopeMenuOpen] = useState(false);
   const [sortMenuOpen, setSortMenuOpen] = useState(false);
   const [openMenuId, setOpenMenuId] = useState<string | null>(null);
 
@@ -270,50 +223,6 @@ export function Center({
     }
   };
 
-  const namedProjects = useMemo<ProjectOption[]>(() => {
-    const seen = new Set<string>();
-    const list: ProjectOption[] = [];
-    for (const option of projects ?? []) {
-      const id = option.value?.trim() ?? "";
-      const label = option.label?.trim() ?? "";
-      if (!id || !label || isSentinelAll(id)) {
-        continue;
-      }
-      if (seen.has(id)) {
-        continue;
-      }
-      seen.add(id);
-      list.push(option);
-    }
-    return list;
-  }, [projects]);
-
-  const activeProject = useMemo(() => {
-    if (scope !== "project" || isSentinelAll(projectScope)) {
-      return undefined;
-    }
-    return namedProjects.find((p) => p.value === projectScope);
-  }, [scope, projectScope, namedProjects]);
-
-  const scopeTriggerLabel = useMemo(() => {
-    if (scope === "quick") {
-      return "Quick chats";
-    }
-    if (scope === "all") {
-      return "All conversations";
-    }
-    return activeProject?.label ?? "Projects";
-  }, [scope, activeProject]);
-
-  const scopeTriggerIcon = scope === "quick" ? "MessageSquare" : scope === "project" ? "Folder" : "Layers";
-
-  const scopedConversations = useMemo(() => {
-    if (disableClientFiltering) {
-      return conversations;
-    }
-    return conversations.filter((item) => matchesScope(item, scope, projectScope));
-  }, [conversations, scope, projectScope, disableClientFiltering]);
-
   const computedFilterCounts = useMemo<Record<ConversationFilter, number>>(() => {
     const counts: Record<ConversationFilter, number> = {
       all: 0,
@@ -322,7 +231,7 @@ export function Center({
       done: 0,
       archived: 0,
     };
-    for (const item of scopedConversations) {
+    for (const item of conversations) {
       counts[item.status] += 1;
       if (item.status !== "archived") {
         counts.all += 1;
@@ -338,14 +247,14 @@ export function Center({
       };
     }
     return counts;
-  }, [scopedConversations, filterCounts]);
+  }, [conversations, filterCounts]);
 
   const visibleConversations = useMemo(() => {
     if (disableClientFiltering) {
       return conversations;
     }
-    return scopedConversations.filter((item) => matchesFilter(item, filter) && matchesSearch(item, searchQuery));
-  }, [scopedConversations, conversations, filter, searchQuery, disableClientFiltering]);
+    return conversations.filter((item) => matchesFilter(item, filter) && matchesSearch(item, searchQuery));
+  }, [conversations, filter, searchQuery, disableClientFiltering]);
 
   const { pinnedItems, groupedUnpinned } = useMemo(() => {
     const pinned: ConversationItem[] = [];
@@ -374,63 +283,33 @@ export function Center({
 
     const groups: ConversationGroup[] = [];
 
-    if (groupBy === "project") {
-      const byProject = new Map<string, ConversationGroup>();
-      const unlinked: ConversationItem[] = [];
-
-      for (const item of unpinned) {
-        const label = item.projectName?.trim();
-        if (!label) {
-          unlinked.push(item);
-          continue;
-        }
-        const key = item.projectId ?? label.toLowerCase();
-        const existing = byProject.get(key);
-        if (existing) {
-          existing.items.push(item);
-        } else {
-          byProject.set(key, { key, label, items: [item] });
-        }
-      }
-
-      const namedGroups = Array.from(byProject.values()).sort((a, b) => a.label.localeCompare(b.label));
-      groups.push(...namedGroups);
-      if (unlinked.length > 0) {
-        groups.push({
-          key: "__unlinked__",
-          label: "Quick workspace",
-          items: unlinked,
-        });
-      }
-    } else {
-      const buckets = new Map<string, ConversationGroup & { rank: number }>();
-      for (const item of unpinned) {
-        const ts = getSortTimestamp(item, sort);
-        const bucket = getDayBucket(ts);
-        const existing = buckets.get(bucket.key);
-        if (existing) {
-          existing.items.push(item);
-        } else {
-          buckets.set(bucket.key, {
-            key: bucket.key,
-            label: bucket.label,
-            rank: bucket.rank,
-            items: [item],
-          });
-        }
-      }
-      const sortedBuckets = Array.from(buckets.values()).sort((a, b) => a.rank - b.rank);
-      for (const bucket of sortedBuckets) {
-        groups.push({
+    const buckets = new Map<string, ConversationGroup & { rank: number }>();
+    for (const item of unpinned) {
+      const ts = getSortTimestamp(item, sort);
+      const bucket = getDayBucket(ts);
+      const existing = buckets.get(bucket.key);
+      if (existing) {
+        existing.items.push(item);
+      } else {
+        buckets.set(bucket.key, {
           key: bucket.key,
           label: bucket.label,
-          items: bucket.items,
+          rank: bucket.rank,
+          items: [item],
         });
       }
     }
+    const sortedBuckets = Array.from(buckets.values()).sort((a, b) => a.rank - b.rank);
+    for (const bucket of sortedBuckets) {
+      groups.push({
+        key: bucket.key,
+        label: bucket.label,
+        items: bucket.items,
+      });
+    }
 
     return { pinnedItems: pinned, groupedUnpinned: groups };
-  }, [pinsFirst, visibleConversations, sort, groupBy, disableClientFiltering]);
+  }, [pinsFirst, visibleConversations, sort, disableClientFiltering]);
 
   useEffect(() => {
     if (pinnedItems.length <= 1 && isReorderingPinned) {
@@ -445,15 +324,8 @@ export function Center({
   }, [emptyWorkspaceCount, confirmCleanup]);
 
   const closeMenus = () => {
-    setScopeMenuOpen(false);
     setSortMenuOpen(false);
     setOpenMenuId(null);
-  };
-
-  const toggleScopeMenu = () => {
-    const next = !scopeMenuOpen;
-    closeMenus();
-    setScopeMenuOpen(next);
   };
 
   const toggleSortMenu = () => {
@@ -464,25 +336,9 @@ export function Center({
 
   const toggleRowMenu = (id: string) => {
     const next = openMenuId === id ? null : id;
-    setScopeMenuOpen(false);
     setSortMenuOpen(false);
-
+    if (next) onMenuOpen(next);
     setOpenMenuId(next);
-  };
-
-  const selectScopeOption = (nextScope: "quick" | "all") => {
-    setScopeMenuOpen(false);
-    if (scope !== nextScope) {
-      onScopeChange(nextScope);
-    }
-  };
-
-  const selectProjectOption = (projectId: string) => {
-    setScopeMenuOpen(false);
-    if (onProjectChange) onProjectChange(projectId);
-    else {
-      onScopeChange("project");
-    }
   };
 
   const movePinnedItem = (id: string, direction: -1 | 1) => {
@@ -541,10 +397,8 @@ export function Center({
     const showReorderControls = isReorderingPinned && pinnedIndex !== undefined && pinnedTotal !== undefined;
 
     const timestampLabel = formatRelativeTime(getSortTimestamp(item, sort));
-    const showProjectMeta = groupBy !== "project" && Boolean(item.projectName?.trim());
     const hasFiles = Boolean(item.fileCount && item.fileCount > 0);
     const hasUnread = Boolean(item.unreadCount && item.unreadCount > 0);
-    const preview = item.lastPromptPreview?.trim();
 
     const rowContainerStyle: ViewStyle = {
       backgroundColor: isSelected ? colors.surface1 : isMenuOpen ? colors.surface1 : "transparent",
@@ -709,17 +563,6 @@ export function Center({
               </View>
             </View>
 
-            {/* Optional prompt preview */}
-            {preview ? (
-              <Text
-                numberOfLines={1}
-                ellipsizeMode="tail"
-                style={[styles.previewText, { color: colors.foregroundMuted }]}
-              >
-                {preview}
-              </Text>
-            ) : null}
-
             {/* Metadata line: provider (already includes status) + subtle signals */}
             <View style={styles.metaLine}>
               <Text
@@ -729,19 +572,6 @@ export function Center({
               >
                 {item.provider}
               </Text>
-
-              {showProjectMeta ? (
-                <>
-                  <Text style={[styles.metaSep, { color: colors.foregroundMuted }]}>·</Text>
-                  <Text
-                    numberOfLines={1}
-                    ellipsizeMode="tail"
-                    style={[styles.metaProjectText, { color: colors.foregroundMuted }]}
-                  >
-                    {item.projectName}
-                  </Text>
-                </>
-              ) : null}
 
               {item.pinned && !pinsFirst ? (
                 <View style={styles.metaIconWrap}>
@@ -819,28 +649,26 @@ export function Center({
                 <Text style={[styles.actionPillText, { color: colors.foreground }]}>Rename</Text>
               </Pressable>
 
-              {item.scope === "quick" && (
-                <Pressable
-                  accessibilityRole="button"
-                  onPress={() => {
-                    setOpenMenuId(null);
-                    onOpenFiles(item.id);
-                  }}
-                  style={({ pressed }) => [
-                    styles.actionPill,
-                    {
-                      backgroundColor: pressed ? colors.surface2 : colors.surface0,
-                      borderColor: colors.border,
-                    },
-                  ]}
-                >
-                  <Icon name="FileText" size={12} color={colors.foregroundMuted} />
-                  <Text style={[styles.actionPillText, { color: colors.foreground }]}>
-                    {hasFiles ? `Files (${item.fileCount})` : "Files"}
-                  </Text>
-                </Pressable>
-              )}
-              {item.scope === "quick" && !isArchived && (
+              <Pressable
+                accessibilityRole="button"
+                onPress={() => {
+                  setOpenMenuId(null);
+                  onOpenFiles(item.id);
+                }}
+                style={({ pressed }) => [
+                  styles.actionPill,
+                  {
+                    backgroundColor: pressed ? colors.surface2 : colors.surface0,
+                    borderColor: colors.border,
+                  },
+                ]}
+              >
+                <Icon name="FileText" size={12} color={colors.foregroundMuted} />
+                <Text style={[styles.actionPillText, { color: colors.foreground }]}>
+                  {hasFiles ? `Files (${item.fileCount})` : "Files"}
+                </Text>
+              </Pressable>
+              {!isArchived && (
                 <Pressable
                   accessibilityRole="button"
                   onPress={() => {
@@ -912,7 +740,6 @@ export function Center({
 
   return (
     <View onLayout={handleLayout} style={[styles.root, { backgroundColor: colors.surface0 }]}>
-      {/* Top Header: Scope Dropdown, Sort/Group, New, Search, Filters */}
       <View
         style={[
           styles.header,
@@ -923,34 +750,14 @@ export function Center({
         ]}
       >
         <View style={innerFrameStyle}>
-          {/* Row 1: Integrated scope dropdown + view menu + new */}
           <View style={styles.topBar}>
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel={`Scope: ${scopeTriggerLabel}`}
-              onPress={toggleScopeMenu}
-              style={({ pressed }) => [
-                styles.scopeTrigger,
-                {
-                  backgroundColor: scopeMenuOpen || pressed ? colors.surface2 : colors.surface1,
-                  borderColor: colors.border,
-                },
-              ]}
-            >
-              <Icon name={scopeTriggerIcon} size={13} color={colors.foregroundMuted} />
-              <Text
-                numberOfLines={1}
-                ellipsizeMode="tail"
-                style={[styles.scopeTriggerText, { color: colors.foreground }]}
-              >
-                {scopeTriggerLabel}
-              </Text>
-              <Icon name={scopeMenuOpen ? "ChevronUp" : "ChevronDown"} size={13} color={colors.foregroundMuted} />
-            </Pressable>
+            <Text accessibilityRole="header" numberOfLines={1} style={[styles.heading, { color: colors.foreground }]}>
+              Quick chats
+            </Text>
 
             <Pressable
               accessibilityRole="button"
-              accessibilityLabel={`Sort and group: ${activeSortOption.label}`}
+              accessibilityLabel={`Sort by: ${activeSortOption.label}`}
               onPress={toggleSortMenu}
               style={({ pressed }) => [
                 styles.sortTrigger,
@@ -1000,95 +807,6 @@ export function Center({
             </Pressable>
           </View>
 
-          {/* Integrated Scope Dropdown Panel */}
-          {scopeMenuOpen ? (
-            <View
-              style={[
-                styles.dropdownPanel,
-                {
-                  backgroundColor: colors.surface1,
-                  borderColor: colors.border,
-                },
-              ]}
-            >
-              <Pressable
-                accessibilityRole="button"
-                onPress={() => selectScopeOption("quick")}
-                style={({ pressed }) => [
-                  styles.dropdownItem,
-                  (pressed || scope === "quick") && {
-                    backgroundColor: colors.surface2,
-                  },
-                ]}
-              >
-                <View style={styles.dropdownItemLeft}>
-                  <Icon name="MessageSquare" size={13} color={colors.foregroundMuted} />
-                  <Text style={[styles.dropdownItemText, { color: colors.foreground }]}>Quick chats</Text>
-                </View>
-                {scope === "quick" ? <Icon name="Check" size={13} color={colors.foreground} /> : null}
-              </Pressable>
-
-              <Pressable
-                accessibilityRole="button"
-                onPress={() => selectScopeOption("all")}
-                style={({ pressed }) => [
-                  styles.dropdownItem,
-                  (pressed || scope === "all") && {
-                    backgroundColor: colors.surface2,
-                  },
-                ]}
-              >
-                <View style={styles.dropdownItemLeft}>
-                  <Icon name="Layers" size={13} color={colors.foregroundMuted} />
-                  <Text style={[styles.dropdownItemText, { color: colors.foreground }]}>All conversations</Text>
-                </View>
-                {scope === "all" ? <Icon name="Check" size={13} color={colors.foreground} /> : null}
-              </Pressable>
-
-              {namedProjects.length > 0 ? (
-                <>
-                  <View style={[styles.dropdownDivider, { backgroundColor: colors.border }]} />
-                  <Text style={[styles.dropdownSectionLabel, { color: colors.foregroundMuted }]}>PROJECTS</Text>
-                  <ScrollView
-                    style={styles.projectDropdownScroll}
-                    showsVerticalScrollIndicator={false}
-                    keyboardShouldPersistTaps="handled"
-                  >
-                    {namedProjects.map((project) => {
-                      const isActiveProject = scope === "project" && projectScope === project.value;
-                      return (
-                        <Pressable
-                          key={project.value}
-                          accessibilityRole="button"
-                          onPress={() => selectProjectOption(project.value)}
-                          style={({ pressed }) => [
-                            styles.dropdownItem,
-                            (pressed || isActiveProject) && {
-                              backgroundColor: colors.surface2,
-                            },
-                          ]}
-                        >
-                          <View style={styles.dropdownItemLeft}>
-                            <Icon name="Folder" size={13} color={colors.foregroundMuted} />
-                            <Text
-                              numberOfLines={1}
-                              ellipsizeMode="tail"
-                              style={[styles.dropdownItemText, { color: colors.foreground }]}
-                            >
-                              {project.label}
-                            </Text>
-                          </View>
-                          {isActiveProject ? <Icon name="Check" size={13} color={colors.foreground} /> : null}
-                        </Pressable>
-                      );
-                    })}
-                  </ScrollView>
-                </>
-              ) : null}
-            </View>
-          ) : null}
-
-          {/* Integrated Sort & Group Panel */}
           {sortMenuOpen ? (
             <View
               style={[
@@ -1122,44 +840,6 @@ export function Center({
                   </Pressable>
                 );
               })}
-
-              <View style={[styles.dropdownDivider, { backgroundColor: colors.border }]} />
-
-              <Text style={[styles.dropdownSectionLabel, { color: colors.foregroundMuted }]}>GROUP BY</Text>
-              <View style={styles.groupSegmentRow}>
-                {GROUP_OPTIONS.map((option) => {
-                  const isActive = groupBy === option.value;
-                  return (
-                    <Pressable
-                      key={option.value}
-                      accessibilityRole="button"
-                      onPress={() => {
-                        onGroupByChange(option.value);
-                        setSortMenuOpen(false);
-                      }}
-                      style={({ pressed }) => [
-                        styles.groupSegmentPill,
-                        {
-                          backgroundColor: isActive ? colors.surface2 : colors.surface0,
-                          borderColor: isActive ? colors.border : "transparent",
-                          opacity: pressed ? 0.8 : 1,
-                        },
-                      ]}
-                    >
-                      <Text
-                        style={[
-                          styles.groupSegmentText,
-                          {
-                            color: isActive ? colors.foreground : colors.foregroundMuted,
-                          },
-                        ]}
-                      >
-                        {option.label}
-                      </Text>
-                    </Pressable>
-                  );
-                })}
-              </View>
             </View>
           ) : null}
 
@@ -1177,7 +857,7 @@ export function Center({
             <TextInput
               value={searchQuery}
               onChangeText={onSearchChange}
-              placeholder="Search conversations…"
+              placeholder="Search quick chats…"
               placeholderTextColor={colors.foregroundMuted}
               returnKeyType="search"
               style={[styles.searchInput, { color: colors.foreground }]}
@@ -1481,20 +1161,9 @@ const styles = StyleSheet.create({
     alignItems: "center",
     gap: 6,
   },
-  scopeTrigger: {
+  heading: {
     flex: 1,
-    minWidth: 0,
-    height: 32,
-    paddingHorizontal: 9,
-    borderRadius: 8,
-    borderWidth: 1,
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 6,
-  },
-  scopeTriggerText: {
-    flex: 1,
-    fontSize: 13,
+    fontSize: 16,
     fontWeight: "600",
     letterSpacing: -0.1,
   },
@@ -1540,22 +1209,10 @@ const styles = StyleSheet.create({
     justifyContent: "space-between",
     gap: 8,
   },
-  dropdownItemLeft: {
-    flex: 1,
-    minWidth: 0,
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 8,
-  },
   dropdownItemText: {
     flexShrink: 1,
     fontSize: 12.5,
     fontWeight: "500",
-  },
-  dropdownDivider: {
-    height: StyleSheet.hairlineWidth,
-    marginVertical: 4,
-    marginHorizontal: 4,
   },
   dropdownSectionLabel: {
     fontSize: 10,
@@ -1564,27 +1221,6 @@ const styles = StyleSheet.create({
     paddingHorizontal: 8,
     paddingTop: 3,
     paddingBottom: 2,
-  },
-  projectDropdownScroll: {
-    maxHeight: 176,
-  },
-  groupSegmentRow: {
-    flexDirection: "row",
-    gap: 4,
-    paddingHorizontal: 4,
-    paddingBottom: 2,
-  },
-  groupSegmentPill: {
-    flex: 1,
-    height: 28,
-    borderRadius: 6,
-    borderWidth: 1,
-    alignItems: "center",
-    justifyContent: "center",
-  },
-  groupSegmentText: {
-    fontSize: 12,
-    fontWeight: "500",
   },
   searchBar: {
     marginTop: 8,
@@ -1759,11 +1395,6 @@ const styles = StyleSheet.create({
     alignItems: "center",
     justifyContent: "center",
   },
-  previewText: {
-    fontSize: 12,
-    lineHeight: 16,
-    opacity: 0.85,
-  },
   metaLine: {
     flexDirection: "row",
     alignItems: "center",
@@ -1774,15 +1405,6 @@ const styles = StyleSheet.create({
     fontSize: 11.5,
     flexShrink: 1,
     opacity: 0.85,
-  },
-  metaSep: {
-    fontSize: 11,
-    opacity: 0.5,
-  },
-  metaProjectText: {
-    fontSize: 11.5,
-    flexShrink: 1,
-    opacity: 0.8,
   },
   metaIconWrap: {
     marginLeft: 1,

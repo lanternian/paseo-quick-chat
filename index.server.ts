@@ -4,9 +4,9 @@ import { order, reveal } from "./shared/rpc";
 import type { PluginServerContext, PluginSettingsState } from "@getpaseo/plugin/server";
 import { Store } from "./server/state";
 import { nativeChats } from "./server/native";
-import { snapshot, mutate } from "./server/catalog";
+import { snapshot, linkedChats, mutate } from "./server/catalog";
 import { prepare, browse, inspect } from "./server/files";
-import { chatProject, listChats, change, location, files, readFile, preview, request } from "./shared/rpc";
+import { chatProject, listChats, listLinkedChats, change, location, files, readFile, preview, request } from "./shared/rpc";
 import { Chats, defaultScratchDir } from "./server/chats";
 import { preferences, type Preferences } from "./shared/preferences";
 import { folderSearch, shortPath } from "./server/folders";
@@ -67,7 +67,8 @@ export default function contribute(server: PluginServerContext) {
     return chats.isChat(cwd);
   });
   server.handle(chatProject, async (_, { paseo }) => ({ projectId: await chats.projectId(paseo) }));
-  server.handle(listChats, async (_, { paseo }) => snapshot(paseo, store, chats));
+  server.handle(listChats, async (_, { paseo }) => snapshot(paseo, store, chats, native.pendingDirectories()));
+  server.handle(listLinkedChats, async ({ id }, { paseo }) => linkedChats(paseo, id));
   server.handle(change, async (i, { paseo }) => {
     await store.ready();
     if (i.action === "view")
