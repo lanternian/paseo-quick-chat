@@ -29,9 +29,9 @@ Use work/ for intermediate files and outputs/ for deliverables. These folders or
 
 ## Connect to project
 
-Select **Connect to project** above the composer to open the project picker in place. It lists saved Paseo projects, including those without an open workspace, alongside active worktrees. You can also search folders on the host. Click a result or use the arrow keys and Enter to connect immediately. A workspace opens only when you connect. The command center and conversation list open the same picker on a separate screen.
+Select **Connect to project** above the composer to open the project picker in place. It lists saved Paseo projects, including those without an open workspace, alongside active worktrees. You can also search folders on the host. Click a result or use the arrow keys and Enter to connect immediately. A new workspace is created only when you connect. The command center and conversation list open the same picker on a separate screen.
 
-The new project chat keeps the original title and a link to the source. The workspace keeps its own name, which may be a Git branch. Connecting to the same workspace again opens the linked chat without transferring files a second time.
+The new project chat keeps the original title and a link to the source. Connecting creates a separate workspace in the same project, titled with the original chat title so it is easy to find in the sidebar. Connecting to the same destination again opens the linked chat without transferring files a second time.
 
 By default, a project agent receives messages and short tool summaries. Quick Chat reads available history in pages and keeps the opening and recent messages for long prompts. Direct connections skip the file scan and copy no files. The host setting **Archive chats once connected** controls what happens to the original.
 

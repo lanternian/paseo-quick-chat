@@ -42,8 +42,10 @@ function fakePaseo(options: { providers?: string[]; workspaces?: FakeWorkspace[]
   const agents: FakeAgent[] = [];
   const workspaces: FakeWorkspace[] = [...(options.workspaces ?? [])];
   const created: Array<{ workspaceId: string; request: Record<string, unknown> }> = [];
+  const workspaceCreates: Array<{ id: string; request: Record<string, unknown> }> = [];
   const opened: string[] = [];
   const keys = new Map<string, string>();
+  const workspaceKeys = new Map<string, string>();
   let next = 0;
 
   const agentHandle = (id: string) => ({
@@ -97,20 +99,35 @@ function fakePaseo(options: { providers?: string[]; workspaces?: FakeWorkspace[]
         entries: workspaces.filter((entry) => !entry.archivingAt && (!entry.background || request?.filter?.includeBackground)),
         pageInfo: { hasMore: false, nextCursor: null },
       }),
-      create: async ({ source, title, background }: { source: { path: string }; title?: string; background?: boolean }) => {
-        const cwd = source.path;
+      create: async (request: {
+        source: { kind: string; path?: string; projectId?: string };
+        title?: string;
+        background?: boolean;
+        idempotencyKey?: string;
+      }) => {
+        const key = request.idempotencyKey;
+        if (key && workspaceKeys.has(key)) return { id: workspaceKeys.get(key)! };
+        if (request.source.kind !== "directory" || !request.source.path) throw new Error("Unsupported workspace source");
+        const cwd = request.source.path;
         opened.push(cwd);
+        const projects = options.projects ?? workspaces;
+        const owner = request.source.projectId
+          ? projects.find((entry) => entry.projectId === request.source.projectId)
+          : projects.find((entry) => samePath(entry.projectRootPath, cwd));
         const workspace: FakeWorkspace = {
-          background: Boolean(background),
-          title: title ?? null,
+          background: Boolean(request.background),
+          title: request.title ?? null,
           id: `ws-${++next}`,
-          projectId: `p-${next}`,
-          projectDisplayName: path.basename(cwd),
-          projectRootPath: cwd,
+          projectId: owner?.projectId ?? `p-${next}`,
+          projectDisplayName: owner?.projectDisplayName ?? path.basename(cwd),
+          ...(owner?.projectCustomName !== undefined ? { projectCustomName: owner.projectCustomName } : {}),
+          projectRootPath: owner?.projectRootPath ?? cwd,
           workspaceKind: "directory",
-          name: path.basename(cwd),
+          name: request.title ?? path.basename(cwd),
         };
         workspaces.push(workspace);
+        workspaceCreates.push({ id: workspace.id, request });
+        if (key) workspaceKeys.set(key, workspace.id);
         return { id: workspace.id };
       },
       ref: (workspaceId: string) => ({
@@ -146,8 +163,11 @@ function fakePaseo(options: { providers?: string[]; workspaces?: FakeWorkspace[]
       }),
     },
   };
-  return { paseo: paseo as unknown as PaseoApi, agents, workspaces, created, opened };
+  return { paseo: paseo as unknown as PaseoApi, agents, workspaces, created, workspaceCreates, opened };
 }
+
+const samePath = (a: string, b: string) =>
+  path.resolve(a).replace(/[\\/]+$/, "").toLowerCase() === path.resolve(b).replace(/[\\/]+$/, "").toLowerCase();
 
 const project = (id: string, dir: string, extra: Partial<FakeWorkspace> = {}): FakeWorkspace => ({
   id,
@@ -264,6 +284,18 @@ describe("project picker", () => {
     ]);
     expect(fake.opened).toEqual([]);
   });
+
+  it("lists a directory once when connected chats have their own workspaces there", async () => {
+    const root = path.join(tmpdir(), "repo");
+    const checkout = project("main", root, { workspaceKind: "checkout" });
+    const connection = project("chat-ws", root, {
+      projectId: checkout.projectId, workspaceKind: "local_checkout", name: "What is a monad?", title: "What is a monad?",
+    });
+    const fake = fakePaseo({ projects: [checkout], workspaces: [checkout, connection] });
+    expect(await new Chats(scratch).projects(fake.paseo)).toMatchObject([
+      { workspaceId: "main", directory: root, worktree: false },
+    ]);
+  });
 });
 
 describe("connecting a chat to a project", () => {
@@ -276,11 +308,21 @@ describe("connecting a chat to a project", () => {
     return { fake, chats, chat: { agentId: "chat-1", workspaceId } };
   }
 
-  it("starts a copy in the project with the transcript, then archives the chat", async () => {
+  it("starts a copy in a separate project workspace titled after the chat, then archives the chat", async () => {
     const { fake, chats, chat } = await setup();
     const result = await chats.connect(fake.paseo, { agentId: chat.agentId, workspaceId: "ws-app", archiveOriginal: true });
-    expect(result.workspaceId).toBe("ws-app");
-    const copy = fake.created.find((entry) => entry.workspaceId === "ws-app")!.request;
+    expect(result.workspaceId).not.toBe("ws-app");
+    const workspace = fake.workspaces.find((w) => w.id === result.workspaceId)!;
+    expect(workspace).toMatchObject({
+      projectId: "p-ws-app",
+      projectRootPath: path.join(tmpdir(), "my-app"),
+      title: "What is a monad?",
+    });
+    expect(fake.workspaceCreates.at(-1)?.request).toMatchObject({
+      source: { kind: "directory", path: path.join(tmpdir(), "my-app"), projectId: "p-ws-app" },
+      title: "What is a monad?",
+    });
+    const copy = fake.created.find((entry) => entry.workspaceId === result.workspaceId)!.request;
     expect(copy.prompt).toContain("A monoid in the category of endofunctors.");
     expect(copy.prompt).toContain("my-app");
     expect(copy.title).toBe("What is a monad?");
@@ -290,13 +332,35 @@ describe("connecting a chat to a project", () => {
     expect(fake.agents.find((agent) => agent.id === chat.agentId)!.archivedAt).toBeTruthy();
   });
 
-  it("starts only one copy for a double click or a retry", async () => {
+  it("starts only one copy for a double click or a retry, without creating another workspace", async () => {
     const { fake, chats, chat } = await setup();
     const input = { agentId: chat.agentId, workspaceId: "ws-app", archiveOriginal: false };
     const [a, b] = await Promise.all([chats.connect(fake.paseo, input), chats.connect(fake.paseo, input)]);
     const retry = await chats.connect(fake.paseo, input);
     expect(new Set([a.agentId, b.agentId, retry.agentId]).size).toBe(1);
-    expect(fake.created.filter((entry) => entry.workspaceId === "ws-app")).toHaveLength(1);
+    expect(new Set([a.workspaceId, b.workspaceId, retry.workspaceId]).size).toBe(1);
+    expect(fake.created).toHaveLength(1);
+    const appDirectory = path.join(tmpdir(), "my-app");
+    expect(fake.workspaceCreates.filter((entry) => (entry.request.source as { path: string }).path === appDirectory)).toHaveLength(1);
+  });
+
+  it("creates a fresh workspace for a directory even when one is already open there", async () => {
+    const { fake, chats, chat } = await setup();
+    const directory = path.join(tmpdir(), "existing-project");
+    fake.workspaces.push(project("ws-existing", directory, { name: "main", workspaceKind: "local_checkout" }));
+    const result = await chats.connect(fake.paseo, { agentId: chat.agentId, directory, archiveOriginal: false });
+    expect(result.workspaceId).not.toBe("ws-existing");
+    const workspace = fake.workspaces.find((w) => w.id === result.workspaceId)!;
+    expect(workspace).toMatchObject({ projectId: "p-ws-existing", projectRootPath: directory, title: "What is a monad?" });
+    expect(fake.created[0]?.workspaceId).toBe(result.workspaceId);
+    expect(fake.created[0]?.request.labels).toEqual({ [CONNECTED_FROM_LABEL]: chat.agentId });
+  });
+
+  it("falls back to a generic workspace title when the chat has no title", async () => {
+    const { fake, chats, chat } = await setup();
+    fake.agents.find((agent) => agent.id === chat.agentId)!.title = null;
+    const result = await chats.connect(fake.paseo, { agentId: chat.agentId, workspaceId: "ws-app", archiveOriginal: false });
+    expect(fake.workspaces.find((w) => w.id === result.workspaceId)?.title).toBe("Chat");
   });
 
   it("includes earlier pages and tool summaries without raw results on direct connect", async () => {

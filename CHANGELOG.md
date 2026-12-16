@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.8.3 (2026-12-16)
+
+- Create a separate workspace for each connected chat, attached to the chosen project and titled with the original chat title, instead of reusing the project's existing workspace.
+- List each destination directory once in Connect to project even when connected chats have their own workspaces there.
+
 ## 0.8.2 (2026-12-16)
 
 - Show unavailable tool outputs and the transcript filename beside their options. Keep the inline history limit in the preview and count the transcript and skipped files in the footer.

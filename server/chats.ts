@@ -116,7 +116,11 @@ export class Chats {
     for (const workspace of workspaces) {
       const directory = workspaceDir(workspace);
       if (workspace.archivingAt || workspace.internal || workspace.background || this.isChat(directory)) continue;
-      listed.add(norm(directory));
+      // Connected chats create their own workspace at the project checkout; the picker still lists
+      // each destination directory once.
+      const key = norm(directory);
+      if (listed.has(key)) continue;
+      listed.add(key);
       choices.push({
         workspaceId: workspace.id,
         label: projectLabel(workspace),
@@ -185,40 +189,59 @@ export class Chats {
     }
 
     if ("directory" in input && this.isChat(input.directory)) throw new UserError("Pick a real project.");
-    // A folder becomes a workspace only after the source chat is ready.
-    const workspaceId = "workspaceId" in input
-      ? input.workspaceId
-      : (await paseo.workspaces.open({ cwd: input.directory })).id;
-    const workspace = (await listWorkspaces(paseo)).find((entry) => entry.id === workspaceId);
-    if (!workspace || workspace.archivingAt || workspace.internal || workspace.background)
-      throw new UserError("That project isn't open any more.");
-    const directory = workspaceDir(workspace);
+    const workspaces = await listWorkspaces(paseo);
+    let directory: string;
+    let projectId: string | undefined;
+    if ("workspaceId" in input) {
+      const target = workspaces.find((entry) => entry.id === input.workspaceId);
+      if (!target || target.archivingAt || target.internal || target.background)
+        throw new UserError("That project isn't open any more.");
+      directory = workspaceDir(target);
+      projectId = target.projectId;
+    } else {
+      directory = input.directory;
+    }
     if (this.isChat(directory)) throw new UserError("Pick a real project.");
 
-    // A retry after a timeout or a daemon restart finds the copy it already started.
-    const existing = (await listAgents(paseo, { labels: { [CONNECTED_FROM_LABEL]: chat.id } })).find(
-      (agent) => agent.workspaceId === workspace.id
-    );
-    if (existing) {
-      if (existing.archivedAt) throw Error("Already connected. Restore the linked chat first.");
-      await this.finish(paseo, chat, existing.id, input.archiveOriginal);
-      return { agentId: existing.id, workspaceId: workspace.id };
+    // A retry after a timeout or a daemon restart finds the copy it already started. Each
+    // connection gets its own workspace, so match the linked copy by its project directory.
+    const byId = new Map(workspaces.map((entry) => [entry.id, entry]));
+    const existing = (await listAgents(paseo, { labels: { [CONNECTED_FROM_LABEL]: chat.id } }))
+      .map((agent) => ({ agent, workspace: agent.workspaceId ? byId.get(agent.workspaceId) : undefined }))
+      .find(
+        ({ workspace }) =>
+          !!workspace &&
+          samePath(workspaceDir(workspace), directory) &&
+          (!projectId || workspace.projectId === projectId)
+      );
+    if (existing?.workspace) {
+      if (existing.agent.archivedAt) throw Error("Already connected. Restore the linked chat first.");
+      await this.finish(paseo, chat, existing.agent.id, input.archiveOriginal);
+      return { agentId: existing.agent.id, workspaceId: existing.workspace.id };
     }
 
     const model = chat.model ?? chat.runtimeInfo?.model ?? (await defaultModel(paseo, chat.provider));
     if (!model) throw new UserError(`No ${providerLabel(chat.provider)} model found.`);
 
+    const title = chat.title?.trim() || "Chat";
     // The chat's mode is left behind on purpose: a project gets the provider's default (and so its
     // usual permission prompts), not whatever was fine in a scratch folder.
     const transcript = input.prepare
       ? await input.prepare(directory)
       : buildTranscript(await readTimeline(paseo, chat.id));
+    // paseo.workspaces.open would reuse the project's existing workspace. A new workspace keeps
+    // the project and lets the sidebar show the chat title instead.
+    const workspace = await paseo.workspaces.create({
+      source: { kind: "directory", path: directory, ...(projectId ? { projectId } : {}) },
+      title,
+      idempotencyKey: `quick-chat.connect.workspace.${chat.id}.${projectId ?? "directory"}.${norm(directory)}`,
+    });
     const copy = await paseo.workspaces.ref(workspace.id).agents.create({
       config: {
         provider: `${chat.provider}/${model}`,
         ...(chat.thinkingOptionId ? { thinkingOptionId: chat.thinkingOptionId } : {}),
       },
-      title: chat.title?.trim() || "Chat",
+      title,
       prompt: connectPrompt(transcript, directory, !!input.prepare),
       idempotencyKey: `quick-chat.connect.${chat.id}.${workspace.id}`,
       labels: { [CONNECTED_FROM_LABEL]: chat.id },
