@@ -3,17 +3,18 @@ import { promisify } from "node:util";
 import { order, reveal } from "./shared/rpc";
 import type { PluginServerContext, PluginSettingsState } from "@getpaseo/plugin/server";
 import { Store } from "./server/state";
+import { nativeChats } from "./server/native";
 import { snapshot, mutate } from "./server/catalog";
 import { prepare, browse, inspect } from "./server/files";
-import { newChat, listChats, change, location, files, readFile, preview, request } from "./shared/rpc";
-import { Chats } from "./server/chats";
+import { chatProject, listChats, change, location, files, readFile, preview, request } from "./shared/rpc";
+import { Chats, defaultScratchDir } from "./server/chats";
 import { preferences, type Preferences } from "./shared/preferences";
 import { folderSearch, shortPath } from "./server/folders";
 import { connectChat, findFolders, listProjects } from "./shared/rpc";
 
 export default function contribute(server: PluginServerContext) {
   const store = new Store();
-  const chats = new Chats(undefined, undefined, (cwd) => store.owns(cwd));
+  const directory = defaultScratchDir();
   const folders = folderSearch();
 
   let current: Preferences = {
@@ -31,6 +32,14 @@ export default function contribute(server: PluginServerContext) {
     .then(apply, (error: unknown) => console.error("[Quick Chat] could not read preferences", error));
   const stopSettings = settings.subscribe(apply);
 
+  const native = nativeChats(directory, store, async () => {
+    await loaded;
+    return current.scratchRoot;
+  });
+  const chats = new Chats(directory, undefined, native.owns);
+  server.addHook("workspace.create.before", async ({ request }, { paseo }) => native.before(request, paseo));
+  server.addHook("workspace.create.after", async ({ workspace }) => native.after(workspace));
+
   // Added each time a chat's session opens, through Paseo's own instructions for plugins, so it
   // isn't saved on the agent: turning the preference off applies to existing chats too, and it
   // reaches resumed sessions and chats switched to another provider.
@@ -43,7 +52,7 @@ export default function contribute(server: PluginServerContext) {
     }
     const note = [
       current.noProjectNote ? chats.noteFor(request.cwd) : null,
-      store.owns(request.cwd)
+      native.owns(request.cwd)
         ? "Use work/ for drafts and intermediate files. Put final deliverables in outputs/."
         : null,
     ]
@@ -57,13 +66,7 @@ export default function contribute(server: PluginServerContext) {
     await store.ready();
     return chats.isChat(cwd);
   });
-  server.handle(newChat, async (_, { paseo }) => {
-    await loaded;
-    const anchor = await chats.openWorkspace(paseo);
-    const owner = await paseo.workspaces.ref(anchor).refresh();
-    if (!owner?.projectId) throw Error("Quick chats project unavailable");
-    return store.create(paseo, current.scratchRoot, owner.projectId);
-  });
+  server.handle(chatProject, async (_, { paseo }) => ({ projectId: await chats.projectId(paseo) }));
   server.handle(listChats, async (_, { paseo }) => snapshot(paseo, store, chats));
   server.handle(change, async (i, { paseo }) => {
     await store.ready();

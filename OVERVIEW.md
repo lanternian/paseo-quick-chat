@@ -1,6 +1,6 @@
 # Quick Chat
 
-Search and resume quick conversations, pin ongoing work and see which agents need attention. Select New to start with Paseo's native model picker. Switch scope to see project conversations on this host.
+Search and resume quick conversations, pin ongoing work and see which agents need attention. Select New to open Paseo's native composer. Each chat gets its own workspace when you send the first message. Switch scope to see project conversations on this host.
 
 New conversations have separate folders. Files shows deliverables and drafts, with text previews and path copying. Open folder runs on the host. Clean removes the contents of work/ only after confirmation.
 

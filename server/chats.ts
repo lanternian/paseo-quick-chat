@@ -76,7 +76,18 @@ export class Chats {
     return !!cwd && (isUnder(cwd, this.scratchDir) || this.managed(cwd));
   }
 
-  /** The Quick chats workspace, set up first if needed. Opened in Paseo, it's a native blank chat. */
+  /** Only a fresh installation needs to bootstrap a project through the shared workspace. */
+  async projectId(paseo: PaseoApi): Promise<string> {
+    const { projects } = await paseo.projects.list();
+    const project = projects.find((p) => samePath(p.projectRootPath, this.scratchDir));
+    if (project) return project.projectId;
+    const anchor = await this.openWorkspace(paseo);
+    const owner = await paseo.workspaces.ref(anchor).refresh();
+    if (!owner?.projectId || !samePath(owner.projectRootPath, this.scratchDir))
+      throw Error("Quick chats project unavailable");
+    return owner.projectId;
+  }
+
   openWorkspace(paseo: PaseoApi): Promise<string> {
     return this.ensureWorkspace(paseo);
   }

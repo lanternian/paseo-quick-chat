@@ -4,7 +4,7 @@ import { randomUUID } from "node:crypto";
 import { homedir } from "node:os";
 import { z } from "zod";
 import { view } from "../shared/rpc";
-import { defaultScratchDir, type PaseoApi } from "./chats";
+import { defaultScratchDir } from "./chats";
 
 const schema = z.object({
   version: z.literal(1),
@@ -50,7 +50,7 @@ export class Store {
   owns(cwd: string) {
     return Object.values(this.data.sessions).some((x) => path.relative(x, cwd) === "");
   }
-  async create(p: PaseoApi, setting: string, projectId: string) {
+  async allocateDirectory(setting: string) {
     await this.ready();
     const base = setting.trim() || defaultScratchDir();
     if (!path.isAbsolute(base)) throw Error("Choose an absolute folder on this host.");
@@ -68,14 +68,11 @@ export class Store {
     const cwd = path.join(parent, slug);
     await mkdir(cwd);
     await Promise.all(["work", "outputs"].map((n) => mkdir(path.join(cwd, n))));
-    // A directory id is not a user-supplied title. Leave naming to Paseo.
-    const w = await p.workspaces.create({
-      source: { kind: "directory", path: cwd, projectId },
-      background: true,
-    });
+    return cwd;
+  }
+  async registerSession(workspaceId: string, cwd: string) {
     await this.edit((s) => {
-      s.sessions[w.id] = cwd;
+      s.sessions[workspaceId] = cwd;
     });
-    return { workspaceId: w.id };
   }
 }

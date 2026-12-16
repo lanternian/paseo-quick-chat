@@ -63,6 +63,7 @@ function fakePaseo(options: { providers?: string[]; workspaces?: FakeWorkspace[]
   });
 
   const paseo = {
+    projects: { list: async () => ({ projects: workspaces }) },
     providers: {
       listAvailable: async () => ({
         providers: (options.providers ?? ["codex", "claude"]).map((provider) => ({ provider, available: true })),
@@ -157,6 +158,21 @@ afterEach(async () => {
 });
 
 describe("the chats workspace", () => {
+  it("opens drafts by project ID and bootstraps only once on a new host", async () => {
+    const fake = fakePaseo();
+    const chats = new Chats(scratch, () => undefined);
+    const ids = await Promise.all([chats.projectId(fake.paseo), chats.projectId(fake.paseo)]);
+    expect(ids).toEqual(["p-1", "p-1"]);
+    expect(await chats.projectId(fake.paseo)).toBe("p-1");
+    expect(fake.opened).toEqual([scratch]);
+  });
+
+  it("uses the registered root without creating a workspace on cancel", async () => {
+    const fake = fakePaseo({ workspaces: [project("root", scratch)] });
+    expect(await new Chats(scratch).projectId(fake.paseo)).toBe("p-root");
+    expect(fake.opened).toEqual([]);
+  });
+
   it("is registered once, even when several callers ask at the same time", async () => {
     const fake = fakePaseo();
     const chats = new Chats(scratch, () => undefined);

@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.6.0 (2026-12-16)
+
+- Open Paseo’s native New workspace composer with Quick Chat selected. Sending the first message creates an isolated background workspace and passes the message to Paseo for naming.
+- Keep custom scratch folders and recognize a new chat as soon as its first agent opens.
+
 ## 0.3.0 (2026-12-05)
 
 - Requires Paseo 0.17.1 or later.

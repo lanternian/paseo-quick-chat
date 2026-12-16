@@ -71,10 +71,10 @@ export const change = defineRpc({
   ]),
   output: z.boolean(),
 });
-export const newChat = defineRpc({
-  name: "quick-chat.new",
+export const chatProject = defineRpc({
+  name: "quick-chat.project",
   input: z.object({}),
-  output: z.object({ workspaceId: id }),
+  output: z.object({ projectId: id }),
 });
 export const location = defineRpc({
   name: "quick-chat.location",

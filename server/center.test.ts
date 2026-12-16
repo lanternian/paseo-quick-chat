@@ -15,12 +15,12 @@ beforeEach(async () => {
   store = new Store(path.join(base, "state.json"));
   project = path.join(base, "target");
   await mkdir(project);
-  let n = 0;
+
   const agents = () => [
     { id: "a", cwd: dir, title: "test", workspaceId: "w1", provider: "codex", status: "idle", archivedAt: null },
   ];
   p = {
-    workspaces: { create: async () => ({ id: "w" + ++n }), list: async () => ({ entries: [], pageInfo: {} }) },
+    workspaces: { list: async () => ({ entries: [], pageInfo: {} }) },
     agents: {
       list: async () => ({ entries: agents().map((agent) => ({ agent })), pageInfo: {} }),
       ref: () => ({
@@ -37,7 +37,7 @@ beforeEach(async () => {
       }),
     },
   } as unknown as PaseoApi;
-  await store.create(p, base, "shared");
+  await store.registerSession("w1", await store.allocateDirectory(base));
   dir = store.data.sessions.w1!;
   chats = new Chats(
     path.join(base, "old"),
@@ -56,29 +56,16 @@ afterEach(async () => {
 });
 it("creates sessions inside the original Quick Chat folder unless overridden", async () => {
   vi.stubEnv("PASEO_HOME", base);
-  await store.create(p, "", "shared");
+  await store.registerSession("w2", await store.allocateDirectory(""));
   expect(path.dirname(path.dirname(store.data.sessions.w2!))).toBe(path.join(base, "quick-chat"));
-  await store.create(p, project, "shared");
+  await store.registerSession("w3", await store.allocateDirectory(project));
   expect(path.dirname(path.dirname(store.data.sessions.w3!))).toBe(project);
-  expect(store.data.sessions.w1).toBe(dir);
-});
-it("opens each chat in its own untitled native background workspace", async () => {
-  const create = vi.spyOn(p.workspaces, "create");
-  const sessions = await Promise.all([store.create(p, base, "shared"), store.create(p, base, "shared")]);
-  expect(new Set(sessions.map((s) => s.workspaceId)).size).toBe(2);
-  expect(create).toHaveBeenCalledTimes(2);
-  for (const { workspaceId } of sessions) {
-    expect(create).toHaveBeenCalledWith({
-      source: { kind: "directory", path: store.data.sessions[workspaceId], projectId: "shared" },
-      background: true,
-    });
-  }
   expect(store.data.sessions.w1).toBe(dir);
 });
 it("isolates concurrent conversations and persists pins", async () => {
   await Promise.all([
-    store.create(p, base, "shared"),
-    store.create(p, base, "shared"),
+    store.allocateDirectory(base).then((dir) => store.registerSession("w2", dir)),
+    store.allocateDirectory(base).then((dir) => store.registerSession("w3", dir)),
     store.edit((s) => {
       s.pins.push("a");
     }),

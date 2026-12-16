@@ -1,9 +1,9 @@
-import { useSettings, type PluginClientContext, type PluginScreenProps } from "@getpaseo/plugin/client";
+import { useProjects, useSettings, type PluginClientContext, type PluginScreenProps } from "@getpaseo/plugin/client";
 import { copyText, useToast } from "@getpaseo/plugin/client/ui";
 import { useEffect, useState, useRef, useCallback } from "react";
 import { Text, View } from "react-native";
 import {
-  newChat,
+  chatProject,
   listChats,
   order,
   reveal,
@@ -75,24 +75,64 @@ export function makeFeed(client: Client) {
 }
 type Feed = ReturnType<typeof makeFeed>;
 const attention = (r: Row) => ["Failed", "Ready to review", "Needs input"].includes(r.status);
-export function Launcher({ client, navigation }: Props) {
-  const started = useRef(false);
-  const [err, set] = useState("");
-  function launch() {
-    if (started.current) return;
-    started.current = true;
-    client
-      .rpc(newChat, {})
-      .then((w) => navigation?.openWorkspace(w))
-      .catch((e) => {
-        started.current = false;
-        set(describe(e));
-      });
-  }
-  useEffect(launch, []);
-  return <Text onPress={launch}>{err || "Opening…"}</Text>;
+// The project update can arrive after the RPC on a host's first launch. Only
+// navigate once the selected host has published the matching native project ref.
+function useNewChat(client: Client, hostId: string, auto = false) {
+  const projects = useProjects({ hosts: [hostId] });
+  const [opening, setOpening] = useState(auto);
+  const [target, setTarget] = useState<string>();
+  const [error, setError] = useState("");
+  const project = projects.find((p) => p.id === target);
+  useEffect(() => {
+    if (!opening) return;
+    let active = true;
+    setError("");
+    setTarget(undefined);
+    client.rpc(chatProject, {}).then(
+      ({ projectId }) => {
+        if (active) setTarget(projectId);
+      },
+      (e) => {
+        if (!active) return;
+        setError(describe(e));
+        setOpening(false);
+      }
+    );
+    return () => { active = false; };
+  }, [opening, client, hostId]);
+
+  useEffect(() => {
+    if (!opening || !target) return;
+    if (!project) {
+      const timer = setTimeout(() => {
+        setError("Quick chats project is not available on this host. Try again.");
+        setTarget(undefined);
+        setOpening(false);
+      }, 10000);
+      return () => clearTimeout(timer);
+    }
+    setTarget(undefined);
+    setOpening(false);
+    try {
+      client.paseo.projects.ref(project).open();
+    } catch (e) {
+      setError(describe(e));
+    }
+  }, [opening, client, project, target]);
+  return { launch: () => setOpening(true), opening: !!opening, error };
+}
+
+export function Launcher({ client, host, theme }: Props) {
+  const { launch, opening, error } = useNewChat(client, host.id, true);
+  return (
+    <View style={{ padding: 16, gap: 8 }}>
+      {error ? <Text style={{ color: theme.colors.statusDanger }}>{error}</Text> : null}
+      <Button theme={theme} disabled={opening} label={opening ? "Opening…" : "New quick chat"} onPress={launch} />
+    </View>
+  );
 }
 export function Hub({ theme, host, client, navigation, openScreen, feed }: Props & { feed: Feed }) {
+  const draft = useNewChat(client, host.id);
   const prefs = useSettings(preferences),
     toast = useToast();
   const [catalog, set] = useState<Catalog>();
@@ -182,6 +222,7 @@ export function Hub({ theme, host, client, navigation, openScreen, feed }: Props
     }));
   return (
     <View style={{ flex: 1, backgroundColor: theme.colors.surface0 }}>
+      {draft.error ? <Text style={{ color: theme.colors.statusDanger }}>{draft.error}</Text> : null}
       {err ? (
         <Text style={{ color: theme.colors.statusDanger }} onPress={feed.refresh}>
           {err} · Retry
@@ -220,12 +261,7 @@ export function Hub({ theme, host, client, navigation, openScreen, feed }: Props
         onSortChange={(sort) => setView({ sort: sort === "activity" ? "updated" : sort })}
         onGroupByChange={(group) => setView({ group: group === "project" })}
         onSearchChange={query}
-        onCreateNew={() =>
-          void run(async () => {
-            const w = await client.rpc(newChat, {});
-            navigation?.openWorkspace(w);
-          })
-        }
+        onCreateNew={draft.launch}
         onSelectConversation={open}
         onTogglePin={(id, on) => act(id, on ? "pin" : "unpin")}
         onReorderPinned={(ids) => void run(() => client.rpc(order, { ids }))}
