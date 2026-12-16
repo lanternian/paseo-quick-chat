@@ -19,7 +19,7 @@ Only one installation can own the quick-chat ID. When changing sources, save the
 
 ## Files and transfer
 
-The sidebar shows up to four unarchived Quick chats, pinned first and then by recent activity. Select Quick chats to expand or collapse the list. Select a conversation title to resume it, + to start a chat, or the right chevron to open the conversation center. Use the scope menu to switch between Quick chats, all conversations on this host, or a specific project. The sort menu can also group results by project.
+The sidebar shows up to four unarchived Quick chats, pinned first and then by recent activity. Select Quick chats or its chevron to expand or collapse the list. Double-click Quick chats to open the conversation center. Select a conversation title to resume it. On desktop, hover over Quick chats to reveal + and start a chat. Use the scope menu to switch between Quick chats, all conversations on this host, or a specific project. The sort menu can also group results by project.
 
 New opens Paseo’s native New workspace composer with the Quick Chat project selected. Choose a model, add attachments and send your first message. Closing the draft leaves no per-chat folder or workspace. The first use on a new host can register a shared background workspace for the project.
 

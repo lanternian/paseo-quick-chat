@@ -1,5 +1,5 @@
 import type { PluginClientContext } from "@getpaseo/plugin/client";
-import { QuickSidebar } from "./client/quick-sidebar";
+import { QuickSidebar, createSelection } from "./client/quick-sidebar";
 import { Hub, Launcher, makeFeed } from "./client/center";
 import { location } from "./shared/rpc";
 import { contributePills } from "./client/pills";
@@ -8,7 +8,13 @@ import { SettingsScreen } from "./client/settings-screen";
 
 export default function contribute(client: PluginClientContext) {
   const feed = makeFeed(client);
+  const selection = createSelection();
   const cleanups = [
+    client.addComposerPillItem?.({
+      id: "visible-chat",
+      title: "Quick chats",
+      Component: selection.VisibleAgent,
+    }) ?? (() => {}),
     client.addScreen({
       id: CHATS_SCREEN,
       title: "Quick chats",
@@ -22,7 +28,7 @@ export default function contribute(client: PluginClientContext) {
     client.addSidebarHeaderItem({
       id: "chats",
       title: "Quick chats",
-      Component: (props) => <QuickSidebar key={props.host.id} {...props} feed={feed} />,
+      Component: (props) => <QuickSidebar selection={selection} key={props.host.id} {...props} feed={feed} />,
     }),
     client.addSettingsScreen({
       id: "preferences",

@@ -1,12 +1,12 @@
-import type { PluginSidebarItemProps } from "@getpaseo/plugin/client";
-import { Icon, SidebarRow } from "@getpaseo/plugin/client/ui";
-import { useEffect, useState } from "react";
+import { useWorkspaceLayout, type PluginSidebarItemProps } from "@getpaseo/plugin/client";
+import { Icon } from "@getpaseo/plugin/client/ui";
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import {
+  Platform,
   Pressable,
   StyleSheet,
   Text,
   View,
-  type GestureResponderEvent,
   type ViewStyle,
 } from "react-native";
 import type { makeFeed } from "./center";
@@ -19,14 +19,41 @@ type ThemeColors = PluginSidebarItemProps["theme"]["colors"];
 
 const collapsed = new WeakSet<Feed>();
 
-function getActiveAgentId(currentScreen: PluginSidebarItemProps["currentScreen"]): string | undefined {
-  if (currentScreen?.screenId !== OPEN_AGENT_SCREEN) return undefined;
-  const params = "params" in currentScreen ? currentScreen.params : undefined;
-  if (!params || typeof params !== "object" || !("agentId" in params)) return undefined;
-  const agentId = (params as { agentId?: unknown }).agentId;
-  return typeof agentId === "string" ? agentId : undefined;
+export function createSelection() {
+  const listeners = new Set<() => void>();
+  let selected: string | undefined;
+  let navigationUntil = 0;
+  function select(id: string | undefined) {
+    if (id === selected) return;
+    selected = id;
+    listeners.forEach((listener) => listener());
+  }
+  return {
+    subscribe(listener: () => void) {
+      listeners.add(listener);
+      return () => { listeners.delete(listener); };
+    },
+    read: () => selected,
+    select(id: string) {
+      navigationUntil = Date.now() + 2000;
+      select(id);
+    },
+    VisibleAgent({ agentId, workspaceId }: { agentId: string; workspaceId: string }) {
+      const focused = useWorkspaceLayout(workspaceId, (layout) =>
+        layout.tabs.find((tab) => tab.id === layout.focusedTabId)?.params.agentId
+      );
+      useEffect(() => {
+        if (focused !== undefined && focused !== agentId) return;
+        if (Date.now() < navigationUntil && selected !== agentId) return;
+        select(agentId);
+        return () => {
+          if (selected === agentId && Date.now() >= navigationUntil) select(undefined);
+        };
+      }, [agentId, focused, workspaceId]);
+      return null;
+    },
+  };
 }
-
 function formatTitle(title: string): string {
   const normalized = title.replace(/\s+/g, " ").trim();
   return normalized.length > 0 ? normalized : "Untitled chat";
@@ -49,7 +76,7 @@ function getStatusDotStyle(status: Row["status"], colors: ThemeColors): ViewStyl
   }
 }
 
-export function QuickSidebar({ feed, currentScreen, theme, openScreen }: PluginSidebarItemProps & { feed: Feed }) {
+export function QuickSidebar({ selection, feed, currentScreen, theme, openScreen }: PluginSidebarItemProps & { feed: Feed; selection: ReturnType<typeof createSelection> }) {
   const [expanded, toggle] = useState(!collapsed.has(feed));
   const [rows, setRows] = useState<Row[]>([]);
 
@@ -64,56 +91,80 @@ export function QuickSidebar({ feed, currentScreen, theme, openScreen }: PluginS
     };
   }, [feed, expanded]);
 
-  const activeAgentId = getActiveAgentId(currentScreen);
+  const visibleId = useSyncExternalStore(selection.subscribe, selection.read, selection.read);
+  const activeAgentId = currentScreen ? undefined : visibleId;
   const { colors } = theme;
 
-  const handleToggle = () => {
-    toggle((prev) => {
-      const next = !prev;
-      if (next) collapsed.delete(feed);
-      else collapsed.add(feed);
-      return next;
-    });
-  };
+  const [hovered, setHovered] = useState(false);
+  const pending = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  const handleNewChat = (event?: GestureResponderEvent) => {
-    event?.stopPropagation?.();
-    openScreen({ screenId: "new" });
-  };
+  function cancelPending() {
+    if (pending.current !== null) clearTimeout(pending.current);
+    pending.current = null;
+  }
 
-  const handleOpenChats = (event?: GestureResponderEvent) => {
-    event?.stopPropagation?.();
-    openScreen({ screenId: CHATS_SCREEN });
-  };
+  useEffect(() => () => cancelPending(), [feed]);
+
+  function handleToggle() {
+    cancelPending();
+    if (expanded) collapsed.add(feed);
+    else collapsed.delete(feed);
+    toggle(!expanded);
+  }
+
+  function handleTitlePress() {
+    if (pending.current !== null) {
+      cancelPending();
+      openScreen({ screenId: CHATS_SCREEN });
+      return;
+    }
+    pending.current = setTimeout(handleToggle, 250);
+  }
 
   return (
     <View>
-      <SidebarRow
-        id="center"
-        icon="MessagesSquare"
-        active={currentScreen?.screenId === CHATS_SCREEN}
-        onPress={handleToggle}
-        trailing={
-          <View style={styles.trailing}>
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel="New quick chat"
-              style={styles.iconButton}
-              onPress={handleNewChat}
-            >
-              <Icon name="Plus" size={15} color={colors.foreground} />
-            </Pressable>
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel="Open Quick chats"
-              style={styles.iconButton}
-              onPress={handleOpenChats}
-            >
-              <Icon name="ChevronRight" size={15} color={colors.foreground} />
-            </Pressable>
-          </View>
-        }
-      />
+      <View
+        onPointerEnter={() => setHovered(true)}
+        onPointerLeave={() => setHovered(false)}
+        style={styles.header}
+      >
+        {(hovered || currentScreen?.screenId === CHATS_SCREEN) && (
+          <View pointerEvents="none" style={[styles.tint, { backgroundColor: colors.foreground, opacity: 0.06 }]} />
+        )}
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel="Quick chats"
+          accessibilityHint="Double-click to open Quick chats"
+          accessibilityState={{ expanded }}
+          style={styles.heading}
+          onPress={handleTitlePress}
+        >
+          <Icon name="MessagesSquare" size={15} color={colors.foregroundMuted} />
+          <Text numberOfLines={1} style={[styles.label, { color: colors.foregroundMuted }]}>Quick chats</Text>
+        </Pressable>
+        {(hovered || Platform.OS !== "web") && (
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="New quick chat"
+            style={styles.iconButton}
+            onPress={() => {
+              cancelPending();
+              openScreen({ screenId: "new" });
+            }}
+          >
+            <Icon name="Plus" size={15} color={colors.foregroundMuted} />
+          </Pressable>
+        )}
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={expanded ? "Collapse chats" : "Expand chats"}
+          accessibilityState={{ expanded }}
+          style={styles.iconButton}
+          onPress={handleToggle}
+        >
+          <Icon name={expanded ? "ChevronDown" : "ChevronRight"} size={14} color={colors.foregroundMuted} />
+        </Pressable>
+      </View>
       {expanded && rows.length > 0 && (
         <View style={styles.childList}>
           {rows.map((row) => {
@@ -127,14 +178,18 @@ export function QuickSidebar({ feed, currentScreen, theme, openScreen }: PluginS
                 accessibilityRole="button"
                 accessibilityLabel={`${title}, ${row.status}`}
                 accessibilityState={{ selected: active }}
-                onPress={() => openScreen({ screenId: OPEN_AGENT_SCREEN, params: { agentId: row.id } })}
+                onPress={() => {
+                  selection.select(row.id);
+                  openScreen({ screenId: OPEN_AGENT_SCREEN, params: { agentId: row.id } });
+                }}
                 style={({ pressed }) => [
                   styles.childRow,
-                  active && { backgroundColor: colors.surface2 },
+
                   !active && pressed && { backgroundColor: colors.surface1 },
                   pressed && styles.childRowPressed,
                 ]}
               >
+                {active && <View pointerEvents="none" style={[styles.tint, { backgroundColor: colors.foreground }]} />}
                 <View
                   style={styles.statusSlot}
                   accessible={false}
@@ -164,12 +219,28 @@ export function QuickSidebar({ feed, currentScreen, theme, openScreen }: PluginS
 }
 
 const styles = StyleSheet.create({
-  trailing: {
+  tint: { ...StyleSheet.absoluteFillObject, borderRadius: 6, opacity: 0.13 },
+  header: {
+    marginHorizontal: 8,
+    minHeight: 30,
+    borderRadius: 6,
+    flexDirection: "row",
+    alignItems: "center",
+  },
+  label: { fontSize: 13, flexShrink: 1 },
+  heading: {
+    flex: 1,
+    alignSelf: "stretch",
+    paddingLeft: 6,
+    gap: 7,
     flexDirection: "row",
     alignItems: "center",
   },
   iconButton: {
-    padding: 6,
+    width: 24,
+    minHeight: 30,
+    alignItems: "center",
+    justifyContent: "center",
   },
   childList: {
     paddingVertical: 2,
