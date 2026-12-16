@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.8.4 (2026-12-17)
+
+- Retry the connection inside the workspace it created, so a linked copy left in a project's shared workspace by an older version no longer blocks creating the separate workspace.
+
 ## 0.8.3 (2026-12-16)
 
 - Create a separate workspace for each connected chat, attached to the chosen project and titled with the original chat title, instead of reusing the project's existing workspace.

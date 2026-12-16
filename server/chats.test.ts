@@ -344,6 +344,24 @@ describe("connecting a chat to a project", () => {
     expect(fake.workspaceCreates.filter((entry) => (entry.request.source as { path: string }).path === appDirectory)).toHaveLength(1);
   });
 
+  it("creates a new workspace instead of reusing a copy from a shared project workspace", async () => {
+    const { fake, chats, chat } = await setup();
+    const appDirectory = path.join(tmpdir(), "my-app");
+    fake.agents.push({
+      id: "old-copy", provider: "claude", model: "claude-default", cwd: appDirectory, workspaceId: "ws-app",
+      status: "idle", pendingPermissions: [], title: "What is a monad?",
+      labels: { [CONNECTED_FROM_LABEL]: chat.agentId }, updatedAt: new Date().toISOString(),
+    });
+    const result = await chats.connect(fake.paseo, { agentId: chat.agentId, workspaceId: "ws-app", archiveOriginal: false });
+    expect(result.agentId).not.toBe("old-copy");
+    expect(result.workspaceId).not.toBe("ws-app");
+    expect(fake.workspaces.find((w) => w.id === result.workspaceId)).toMatchObject({
+      projectId: "p-ws-app", projectRootPath: appDirectory, title: "What is a monad?",
+    });
+    expect(fake.created).toHaveLength(1);
+    expect(fake.created[0]?.workspaceId).toBe(result.workspaceId);
+  });
+
   it("creates a fresh workspace for a directory even when one is already open there", async () => {
     const { fake, chats, chat } = await setup();
     const directory = path.join(tmpdir(), "existing-project");

@@ -203,39 +203,35 @@ export class Chats {
     }
     if (this.isChat(directory)) throw new UserError("Pick a real project.");
 
-    // A retry after a timeout or a daemon restart finds the copy it already started. Each
-    // connection gets its own workspace, so match the linked copy by its project directory.
-    const byId = new Map(workspaces.map((entry) => [entry.id, entry]));
-    const existing = (await listAgents(paseo, { labels: { [CONNECTED_FROM_LABEL]: chat.id } }))
-      .map((agent) => ({ agent, workspace: agent.workspaceId ? byId.get(agent.workspaceId) : undefined }))
-      .find(
-        ({ workspace }) =>
-          !!workspace &&
-          samePath(workspaceDir(workspace), directory) &&
-          (!projectId || workspace.projectId === projectId)
-      );
-    if (existing?.workspace) {
-      if (existing.agent.archivedAt) throw Error("Already connected. Restore the linked chat first.");
-      await this.finish(paseo, chat, existing.agent.id, input.archiveOriginal);
-      return { agentId: existing.agent.id, workspaceId: existing.workspace.id };
-    }
-
     const model = chat.model ?? chat.runtimeInfo?.model ?? (await defaultModel(paseo, chat.provider));
     if (!model) throw new UserError(`No ${providerLabel(chat.provider)} model found.`);
 
     const title = chat.title?.trim() || "Chat";
-    // The chat's mode is left behind on purpose: a project gets the provider's default (and so its
-    // usual permission prompts), not whatever was fine in a scratch folder.
-    const transcript = input.prepare
-      ? await input.prepare(directory)
-      : buildTranscript(await readTimeline(paseo, chat.id));
     // paseo.workspaces.open would reuse the project's existing workspace. A new workspace keeps
-    // the project and lets the sidebar show the chat title instead.
+    // the project and lets the sidebar show the chat title instead. The idempotency key makes a
+    // retry after a timeout or a daemon restart return the same workspace.
     const workspace = await paseo.workspaces.create({
       source: { kind: "directory", path: directory, ...(projectId ? { projectId } : {}) },
       title,
       idempotencyKey: `quick-chat.connect.workspace.${chat.id}.${projectId ?? "directory"}.${norm(directory)}`,
     });
+
+    // A retry finds the copy started in this connection's workspace. Copies in a project's
+    // shared workspace were made by older versions, which reused that workspace instead.
+    const existing = (await listAgents(paseo, { labels: { [CONNECTED_FROM_LABEL]: chat.id } })).find(
+      (agent) => agent.workspaceId === workspace.id
+    );
+    if (existing) {
+      if (existing.archivedAt) throw Error("Already connected. Restore the linked chat first.");
+      await this.finish(paseo, chat, existing.id, input.archiveOriginal);
+      return { agentId: existing.id, workspaceId: workspace.id };
+    }
+
+    // The chat's mode is left behind on purpose: a project gets the provider's default (and so its
+    // usual permission prompts), not whatever was fine in a scratch folder.
+    const transcript = input.prepare
+      ? await input.prepare(directory)
+      : buildTranscript(await readTimeline(paseo, chat.id));
     const copy = await paseo.workspaces.ref(workspace.id).agents.create({
       config: {
         provider: `${chat.provider}/${model}`,
