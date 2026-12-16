@@ -4,7 +4,7 @@ import { randomUUID } from "node:crypto";
 import { homedir } from "node:os";
 import { z } from "zod";
 import { view } from "../shared/rpc";
-import type { PaseoApi } from "./chats";
+import { defaultScratchDir, type PaseoApi } from "./chats";
 
 const schema = z.object({
   version: z.literal(1),
@@ -14,8 +14,6 @@ const schema = z.object({
 });
 type State = z.infer<typeof schema>;
 export const home = process.env.PASEO_HOME || path.join(homedir(), ".paseo");
-export const defaultRoot =
-  process.platform === "win32" ? "D:/playground/temp/quick-chat" : path.join(home, "quick-chat-sessions");
 export class Store {
   data: State = { version: 1, pins: [], view: { scope: "quick", sort: "updated", group: false }, sessions: {} };
   private queue: Promise<void> = Promise.resolve();
@@ -54,7 +52,7 @@ export class Store {
   }
   async create(p: PaseoApi, setting: string, projectId: string) {
     await this.ready();
-    const base = setting.trim() || defaultRoot;
+    const base = setting.trim() || defaultScratchDir();
     if (!path.isAbsolute(base)) throw Error("Choose an absolute folder on this host.");
     const now = new Date();
     const date = [

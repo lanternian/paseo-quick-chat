@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, expect, it } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { mkdtemp, rm, mkdir, writeFile, readFile, readdir, link } from "node:fs/promises";
 import path from "node:path";
 import { tmpdir } from "node:os";
@@ -51,7 +51,16 @@ beforeEach(async () => {
   };
 });
 afterEach(async () => {
+  vi.unstubAllEnvs();
   await rm(base, { recursive: true, force: true });
+});
+it("creates sessions inside the original Quick Chat folder unless overridden", async () => {
+  vi.stubEnv("PASEO_HOME", base);
+  await store.create(p, "", "shared");
+  expect(path.dirname(path.dirname(store.data.sessions.w2!))).toBe(path.join(base, "quick-chat"));
+  await store.create(p, project, "shared");
+  expect(path.dirname(path.dirname(store.data.sessions.w3!))).toBe(project);
+  expect(store.data.sessions.w1).toBe(dir);
 });
 it("isolates concurrent conversations and persists pins", async () => {
   await Promise.all([

@@ -19,7 +19,7 @@ Only one installation can own the quick-chat ID. When changing sources, save the
 
 ## Files and transfer
 
-New chats use background workspaces under one Quick Chat project. Each chat started from this plugin gets a date and random ID under the configured host folder. On Windows the default is `D:\playground\temp\quick-chat`. Choose another absolute path before creating chats if D: is unavailable. Other hosts use the Paseo home directory under quick-chat-sessions. Additional agents started inside an existing workspace share its folder.
+New chats use background workspaces under one Quick Chat project. Each chat started from this plugin gets a date and random ID under the configured host folder. The default is `$PASEO_HOME/quick-chat/YYYY-MM-DD/<random-id>/`, with `PASEO_HOME` falling back to `~/.paseo`. Changing the folder only affects new chats. Additional agents started inside an existing workspace share its folder.
 
 Use work/ for intermediate files and outputs/ for deliverables. These folders organize files and do not restrict OS access. Open folder acts on the daemon computer. Text preview reads up to 64,000 bytes. Legacy chats list files attributable to recorded writes. Cleaning work/ removes all its contents, including hidden files, after confirmation. Empty workspace cleanup checks for existing agents and files. Archiving keeps files.
 
