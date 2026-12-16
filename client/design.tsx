@@ -198,14 +198,6 @@ export interface TransferViewProps {
   onConnect: () => void;
 }
 
-export interface SidebarBadgeProps {
-  theme?: QuickChatTheme;
-  count: number;
-  attentionCount?: number;
-  maxCount?: number;
-  variant?: "default" | "attention" | "muted";
-}
-
 /* ============================================================================
  * Pure Formatting & Grouping Utilities
  * ========================================================================== */
@@ -1564,57 +1556,6 @@ function ToggleOptionRow({ icon, title, description, value, onChange, colors }: 
 }
 
 /* ============================================================================
- * SidebarBadge
- * ========================================================================== */
-
-export function SidebarBadge({
-  theme,
-  count,
-  attentionCount = 0,
-  maxCount = 99,
-  variant = "default",
-}: SidebarBadgeProps) {
-  const colors = resolveColors(theme);
-  const effectiveCount = Math.max(0, Math.floor(count));
-  const hasAttention = variant === "attention" || attentionCount > 0;
-
-  if (effectiveCount <= 0 && attentionCount <= 0) {
-    return null;
-  }
-
-  const displayNumber = effectiveCount > 0 ? effectiveCount : attentionCount;
-  const formatted = displayNumber > maxCount ? `${maxCount}+` : String(displayNumber);
-
-  const badgeBg = hasAttention ? colors.statusDanger : variant === "muted" ? colors.surface1 : colors.surface2;
-
-  const badgeInk = hasAttention
-    ? colors.surface0
-    : variant === "muted"
-    ? colors.foregroundMuted
-    : colors.foreground;
-
-  const badgeBorder = hasAttention ? colors.statusDanger : colors.border;
-
-  return (
-    <View
-      accessibilityRole="text"
-      accessibilityLabel={`${displayNumber} ${hasAttention ? "needing attention" : "conversations"}`}
-      style={[
-        styles.sidebarBadge,
-        {
-          backgroundColor: badgeBg,
-          borderColor: badgeBorder,
-        },
-      ]}
-    >
-      <Text style={[styles.sidebarBadgeText, styles.tabularText, { color: badgeInk }]} numberOfLines={1}>
-        {formatted}
-      </Text>
-    </View>
-  );
-}
-
-/* ============================================================================
  * Styles
  * ========================================================================== */
 
@@ -1745,9 +1686,7 @@ interface Styles {
   transferFooterLeft: ViewStyle;
   footerStatusNote: TextStyle;
 
-  /* SidebarBadge */
-  sidebarBadge: ViewStyle;
-  sidebarBadgeText: TextStyle;
+
 }
 
 const styles = StyleSheet.create<Styles>({
@@ -2388,21 +2327,5 @@ const styles = StyleSheet.create<Styles>({
     fontSize: 12,
     lineHeight: 16,
     flexShrink: 1,
-  },
-
-  /* SidebarBadge */
-  sidebarBadge: {
-    minWidth: 18,
-    height: 18,
-    paddingHorizontal: 5,
-    borderRadius: 9,
-    borderWidth: StyleSheet.hairlineWidth,
-    alignItems: "center",
-    justifyContent: "center",
-  },
-  sidebarBadgeText: {
-    fontSize: 10.5,
-    lineHeight: 13,
-    fontWeight: "600",
   },
 });

@@ -19,7 +19,7 @@ Only one installation can own the quick-chat ID. When changing sources, save the
 
 ## Files and transfer
 
-The sidebar shows up to four unarchived Quick chats, pinned first and then by recent activity. Select a title to resume, + to start, or the chevron to collapse. Select Quick chats for the full list. Use the scope menu to switch between Quick chats, all conversations on this host, or a specific project. The sort menu can also group results by project.
+The sidebar shows up to four unarchived Quick chats, pinned first and then by recent activity. Select Quick chats to expand or collapse the list. Select a conversation title to resume it, + to start a chat, or the right chevron to open the conversation center. Use the scope menu to switch between Quick chats, all conversations on this host, or a specific project. The sort menu can also group results by project.
 
 Each new chat from the plugin creates its own background workspace under one Quick Chat project. The plugin leaves naming to Paseo. Since the workspace opens before the first message, Paseo may display the directory name without generating a summary. Each chat started from this plugin gets a date and random ID under the configured host folder. The default is `$PASEO_HOME/quick-chat/YYYY-MM-DD/<random-id>/`, with `PASEO_HOME` falling back to `~/.paseo`. Changing the folder only affects new chats. Additional agents started inside an existing workspace share its folder.
 

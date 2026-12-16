@@ -17,7 +17,7 @@ import {
 } from "../shared/rpc";
 import { preferences } from "../shared/preferences";
 import { Center } from "./conversation-center";
-import { FilesView, SidebarBadge, type ConversationFilter, type ConversationItem } from "./design";
+import { FilesView, type ConversationFilter, type ConversationItem } from "./design";
 import { Button, describe } from "./ui";
 import { CONNECT_SCREEN } from "./screens";
 
@@ -75,17 +75,6 @@ export function makeFeed(client: Client) {
 }
 type Feed = ReturnType<typeof makeFeed>;
 const attention = (r: Row) => ["Failed", "Ready to review", "Needs input"].includes(r.status);
-export function Badge({ feed }: { feed: Feed }) {
-  const prefs = useSettings(preferences);
-  const [count, set] = useState(0);
-  useEffect(() => {
-    feed.refresh();
-    return feed.watch((d) => set(d.rows.filter((r) => !r.archived && r.quick && attention(r)).length));
-  }, [feed]);
-  return count && prefs.status === "ready" && prefs.values.showCount ? (
-    <SidebarBadge count={count} attentionCount={count} />
-  ) : null;
-}
 export function Launcher({ client, navigation }: Props) {
   const started = useRef(false);
   const [err, set] = useState("");

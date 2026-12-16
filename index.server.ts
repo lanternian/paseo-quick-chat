@@ -18,7 +18,6 @@ export default function contribute(server: PluginServerContext) {
 
   let current: Preferences = {
     scratchRoot: "",
-    showCount: true,
     pinsFirst: true,
     archiveAfterConnect: true,
     noProjectNote: true,

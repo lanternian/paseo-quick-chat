@@ -1,8 +1,15 @@
 import type { PluginSidebarItemProps } from "@getpaseo/plugin/client";
 import { Icon, SidebarRow } from "@getpaseo/plugin/client/ui";
 import { useEffect, useState } from "react";
-import { Pressable, StyleSheet, Text, View, type ViewStyle } from "react-native";
-import { Badge, type makeFeed } from "./center";
+import {
+  Pressable,
+  StyleSheet,
+  Text,
+  View,
+  type GestureResponderEvent,
+  type ViewStyle,
+} from "react-native";
+import type { makeFeed } from "./center";
 import { CHATS_SCREEN, OPEN_AGENT_SCREEN } from "./screens";
 import { recentChats } from "./recent";
 import type { Row } from "../shared/rpc";
@@ -60,42 +67,55 @@ export function QuickSidebar({ feed, currentScreen, theme, openScreen }: PluginS
   const activeAgentId = getActiveAgentId(currentScreen);
   const { colors } = theme;
 
+  const handleToggle = () => {
+    toggle((prev) => {
+      const next = !prev;
+      if (next) collapsed.delete(feed);
+      else collapsed.add(feed);
+      return next;
+    });
+  };
+
+  const handleNewChat = (event?: GestureResponderEvent) => {
+    event?.stopPropagation?.();
+    openScreen({ screenId: "new" });
+  };
+
+  const handleOpenChats = (event?: GestureResponderEvent) => {
+    event?.stopPropagation?.();
+    openScreen({ screenId: CHATS_SCREEN });
+  };
+
   return (
     <View>
       <SidebarRow
         id="center"
         icon="MessagesSquare"
         active={currentScreen?.screenId === CHATS_SCREEN}
-        onPress={() => openScreen({ screenId: CHATS_SCREEN })}
+        onPress={handleToggle}
         trailing={
           <View style={styles.trailing}>
-            <Badge feed={feed} />
             <Pressable
               accessibilityRole="button"
               accessibilityLabel="New quick chat"
               style={styles.iconButton}
-              onPress={() => openScreen({ screenId: "new" })}
+              onPress={handleNewChat}
             >
               <Icon name="Plus" size={15} color={colors.foreground} />
             </Pressable>
             <Pressable
               accessibilityRole="button"
-              accessibilityLabel={expanded ? "Collapse chats" : "Expand chats"}
-              accessibilityState={{ expanded }}
+              accessibilityLabel="Open Quick chats"
               style={styles.iconButton}
-              onPress={() => {
-                if (expanded) collapsed.add(feed);
-                else collapsed.delete(feed);
-                toggle(!expanded);
-              }}
+              onPress={handleOpenChats}
             >
-              <Icon name={expanded ? "ChevronDown" : "ChevronRight"} size={15} color={colors.foreground} />
+              <Icon name="ChevronRight" size={15} color={colors.foreground} />
             </Pressable>
           </View>
         }
       />
       {expanded && rows.length > 0 && (
-        <View style={[styles.childList, { borderLeftColor: colors.surface2 }]}>
+        <View style={styles.childList}>
           {rows.map((row) => {
             const title = formatTitle(row.title);
             const active = activeAgentId === row.id;
@@ -152,20 +172,17 @@ const styles = StyleSheet.create({
     padding: 6,
   },
   childList: {
-    marginLeft: 18,
-    paddingLeft: 8,
-    paddingRight: 8,
     paddingVertical: 2,
-    borderLeftWidth: StyleSheet.hairlineWidth,
     minWidth: 0,
   },
   childRow: {
     flexDirection: "row",
     alignItems: "center",
     minHeight: 28,
-    paddingVertical: 5,
-    paddingHorizontal: 8,
+    marginHorizontal: 8,
     marginVertical: 1,
+    paddingHorizontal: 6,
+    paddingVertical: 5,
     borderRadius: 6,
     minWidth: 0,
     overflow: "hidden",
@@ -174,7 +191,7 @@ const styles = StyleSheet.create({
     opacity: 0.8,
   },
   statusSlot: {
-    width: 12,
+    width: 14,
     marginRight: 7,
     alignItems: "center",
     justifyContent: "center",

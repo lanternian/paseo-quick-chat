@@ -38,11 +38,6 @@ export function SettingsScreen({ theme }: PluginSurfaceProps) {
           }}
         />
         <SettingsSwitch
-          label="Show attention count"
-          value={values.showCount}
-          onValueChange={(showCount) => save({ showCount })}
-        />
-        <SettingsSwitch
           label="Show pinned chats first"
           value={values.pinsFirst}
           onValueChange={(pinsFirst) => save({ pinsFirst })}
