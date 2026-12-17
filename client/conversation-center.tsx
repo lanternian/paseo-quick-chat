@@ -4,10 +4,29 @@ import {
   StyleSheet,
   Text,
   View,
-  type LayoutChangeEvent,
   type TextStyle,
   type ViewStyle,
 } from "react-native";
+import { RememberedScroll } from "./remembered-scroll";
+import { compareResults, matchesTerms, searchTerms } from "../shared/history/query";
+import {
+  conversationMatchesSearch,
+  conversationSearchEmptyState,
+  countConversationSearchMatches,
+  elsewhereSearchHint,
+  searchDestinationLabel,
+} from "./conversation-search";
+import { ContentFrame, useMeasuredContentFrame } from "./content-frame";
+import {
+  FILTER_ROW_HEIGHT,
+  GROUP_HEADER_GAP,
+  GROUP_HEADER_HEIGHT,
+  LIST_TOP_PADDING,
+  ROW_TITLE_LINE_HEIGHT,
+  SEARCH_ROW_HEIGHT,
+  SEARCH_ROW_PADDING_HORIZONTAL,
+  SEARCH_ROW_RADIUS,
+} from "./content-layout";
 import { Icon, ScrollView, TextInput } from "@getpaseo/plugin/client/ui";
 import type { CenterProps, ConversationFilter, ConversationItem, ConversationSort } from "./design";
 
@@ -162,12 +181,7 @@ function matchesFilter(item: ConversationItem, filter: ConversationFilter): bool
 }
 
 function matchesSearch(item: ConversationItem, query: string): boolean {
-  const needle = query.trim().toLowerCase();
-  if (!needle) {
-    return true;
-  }
-  const haystacks = [item.title, item.provider];
-  return haystacks.some((value) => value.toLowerCase().includes(needle));
+  return conversationMatchesSearch(item, query);
 }
 
 /* ============================================================================
@@ -175,6 +189,15 @@ function matchesSearch(item: ConversationItem, query: string): boolean {
  * ========================================================================== */
 
 export function Center({
+  tabs,
+  compact = false,
+  frame: sharedFrame,
+  position,
+  relevance,
+  searchOrder,
+  searching,
+  searchNotice,
+  onSubmitSearch,
   pinsFirst = true,
   theme,
   conversations,
@@ -204,7 +227,8 @@ export function Center({
   onCleanupEmptyWorkspaces,
 }: CenterProps) {
   const colors = resolveColors(theme);
-  const [containerWidth, setContainerWidth] = useState(360);
+  const measured = useMeasuredContentFrame(compact);
+  const frame = sharedFrame ?? measured.frame;
   const [sortMenuOpen, setSortMenuOpen] = useState(false);
   const [openMenuId, setOpenMenuId] = useState<string | null>(null);
 
@@ -213,15 +237,7 @@ export function Center({
   const [isReorderingPinned, setIsReorderingPinned] = useState(false);
   const [confirmCleanup, setConfirmCleanup] = useState(false);
 
-  const isCompact = containerWidth < 410;
-  const isWide = containerWidth >= 680;
-
-  const handleLayout = (event: LayoutChangeEvent) => {
-    const nextWidth = Math.round(event.nativeEvent.layout.width);
-    if (nextWidth > 0 && nextWidth !== containerWidth) {
-      setContainerWidth(nextWidth);
-    }
-  };
+  const isCompact = frame.compact;
 
   const computedFilterCounts = useMemo<Record<ConversationFilter, number>>(() => {
     const counts: Record<ConversationFilter, number> = {
@@ -232,6 +248,7 @@ export function Center({
       archived: 0,
     };
     for (const item of conversations) {
+      if (!matchesSearch(item, searchQuery)) continue;
       counts[item.status] += 1;
       if (item.status !== "archived") {
         counts.all += 1;
@@ -247,7 +264,7 @@ export function Center({
       };
     }
     return counts;
-  }, [conversations, filterCounts]);
+  }, [conversations, filterCounts, searchQuery]);
 
   const visibleConversations = useMemo(() => {
     if (disableClientFiltering) {
@@ -256,7 +273,30 @@ export function Center({
     return conversations.filter((item) => matchesFilter(item, filter) && matchesSearch(item, searchQuery));
   }, [conversations, filter, searchQuery, disableClientFiltering]);
 
+  const searchMatchCounts = useMemo(
+    () => countConversationSearchMatches(conversations, searchQuery),
+    [conversations, searchQuery],
+  );
+  const searchEmptyState = conversationSearchEmptyState(
+    filter,
+    searchQuery,
+    searching,
+    searchMatchCounts,
+  );
+  const activeFilterLabel = FILTER_OPTIONS.find((option) => option.value === filter)?.label ?? filter;
+
   const { pinnedItems, groupedUnpinned } = useMemo(() => {
+    const terms = searchTerms(searchQuery);
+    if (terms.length) {
+      const score = (item: ConversationItem) =>
+        matchesTerms(item.title, terms) ? 12 : item.match?.score ?? 0;
+      const items = [...visibleConversations].sort((a, b) =>
+        compareResults(relevance, score(a), score(b), getSortTimestamp(a, "activity"), getSortTimestamp(b, "activity")));
+      return {
+        pinnedItems: [],
+        groupedUnpinned: items.length ? [{ key: "results", label: "Results", items }] : [],
+      };
+    }
     const pinned: ConversationItem[] = [];
     const unpinned: ConversationItem[] = [];
 
@@ -309,7 +349,7 @@ export function Center({
     }
 
     return { pinnedItems: pinned, groupedUnpinned: groups };
-  }, [pinsFirst, visibleConversations, sort, disableClientFiltering]);
+  }, [pinsFirst, visibleConversations, sort, disableClientFiltering, searchQuery, relevance]);
 
   useEffect(() => {
     if (pinnedItems.length <= 1 && isReorderingPinned) {
@@ -382,10 +422,6 @@ export function Center({
     onCleanupEmptyWorkspaces();
   };
 
-  const innerFrameStyle: ViewStyle = isWide
-    ? { width: "100%", maxWidth: 640, alignSelf: "center" }
-    : { width: "100%" };
-
   const activeSortOption = SORT_OPTIONS.find((option) => option.value === sort) ?? SORT_OPTIONS[0]!;
 
   const renderRow = (item: ConversationItem, pinnedIndex?: number, pinnedTotal?: number) => {
@@ -396,7 +432,8 @@ export function Center({
     const isArchived = item.status === "archived";
     const showReorderControls = isReorderingPinned && pinnedIndex !== undefined && pinnedTotal !== undefined;
 
-    const timestampLabel = formatRelativeTime(getSortTimestamp(item, sort));
+    const snippet = item.match?.snippets[0];
+    const timestampLabel = formatRelativeTime(getSortTimestamp(item, searchQuery.trim() ? "activity" : sort));
     const hasFiles = Boolean(item.fileCount && item.fileCount > 0);
     const hasUnread = Boolean(item.unreadCount && item.unreadCount > 0);
 
@@ -461,7 +498,7 @@ export function Center({
         ) : (
           <Pressable
             accessibilityRole="button"
-            accessibilityLabel={item.title || "Untitled conversation"}
+            accessibilityLabel={isArchived ? `View archived chat: ${item.title || "Untitled conversation"}` : item.title || "Untitled conversation"}
             onPress={() => {
               closeMenus();
               onSelectConversation(item.id);
@@ -607,6 +644,13 @@ export function Center({
                 </Pressable>
               ) : null}
             </View>
+            {snippet ? (
+              <Text numberOfLines={2} style={{ color: colors.foregroundMuted, fontSize: 13, lineHeight: 18, marginTop: 4 }}>
+                {snippet.before}
+                <Text style={{ color: colors.foreground, fontWeight: "700" }}>{snippet.match}</Text>
+                {snippet.after}
+              </Text>
+            ) : null}
           </Pressable>
         )}
 
@@ -673,7 +717,7 @@ export function Center({
                   accessibilityRole="button"
                   onPress={() => {
                     setOpenMenuId(null);
-                    onConnectConversation(item.id);
+                    onConnectConversation(item.id, item.linked);
                   }}
                   style={({ pressed }) => [
                     styles.actionPill,
@@ -739,7 +783,10 @@ export function Center({
   const hasVisibleItems = pinnedItems.length > 0 || groupedUnpinned.length > 0;
 
   return (
-    <View onLayout={handleLayout} style={[styles.root, { backgroundColor: colors.surface0 }]}>
+    <View
+      onLayout={sharedFrame ? undefined : measured.onLayout}
+      style={[styles.root, { backgroundColor: colors.surface0 }]}
+    >
       <View
         style={[
           styles.header,
@@ -749,12 +796,10 @@ export function Center({
           },
         ]}
       >
-        <View style={innerFrameStyle}>
-          <View style={styles.topBar}>
-            <Text accessibilityRole="header" numberOfLines={1} style={[styles.heading, { color: colors.foreground }]}>
-              Quick chats
-            </Text>
-
+        <ContentFrame frame={frame} style={{ paddingTop: frame.headerPaddingTop, paddingBottom: frame.headerGap }}>
+          <View style={[styles.topBar, { minHeight: frame.tabsRowHeight }]}>
+            {tabs}
+            {searchQuery.trim() ? searchOrder : (
             <Pressable
               accessibilityRole="button"
               accessibilityLabel={`Sort by: ${activeSortOption.label}`}
@@ -785,6 +830,7 @@ export function Center({
                 </Text>
               ) : null}
             </Pressable>
+            )}
 
             <Pressable
               accessibilityRole="button"
@@ -807,7 +853,7 @@ export function Center({
             </Pressable>
           </View>
 
-          {sortMenuOpen ? (
+          {sortMenuOpen && !searchQuery.trim() ? (
             <View
               style={[
                 styles.dropdownPanel,
@@ -848,16 +894,19 @@ export function Center({
             style={[
               styles.searchBar,
               {
+                marginTop: frame.headerGap,
                 backgroundColor: colors.surface1,
                 borderColor: colors.border,
               },
             ]}
           >
-            <Icon name="Search" size={13} color={colors.foregroundMuted} />
+            <Icon name="Search" size={14} color={colors.foregroundMuted} />
             <TextInput
               value={searchQuery}
               onChangeText={onSearchChange}
-              placeholder="Search quick chats…"
+              placeholder="Search titles and messages…"
+              maxLength={500}
+              onSubmitEditing={onSubmitSearch}
               placeholderTextColor={colors.foregroundMuted}
               returnKeyType="search"
               style={[styles.searchInput, { color: colors.foreground }]}
@@ -870,16 +919,20 @@ export function Center({
                 onPress={() => onSearchChange("")}
                 style={({ pressed }) => [styles.clearSearchBtn, pressed && { opacity: 0.6 }]}
               >
-                <Icon name="X" size={13} color={colors.foregroundMuted} />
+                <Icon name="X" size={14} color={colors.foregroundMuted} />
               </Pressable>
             ) : null}
           </View>
 
+          {searchNotice ? (
+            <Text style={{ color: colors.foregroundMuted, fontSize: 12, paddingTop: 6 }}>{searchNotice}</Text>
+          ) : null}
           {/* Row 3: Compact Filter Pills */}
           <ScrollView
             horizontal
             showsHorizontalScrollIndicator={false}
             keyboardShouldPersistTaps="handled"
+            style={{ marginTop: frame.headerGap }}
             contentContainerStyle={styles.filterStrip}
           >
             {FILTER_OPTIONS.map((option) => {
@@ -922,20 +975,40 @@ export function Center({
               );
             })}
           </ScrollView>
-        </View>
+        </ContentFrame>
       </View>
 
       {/* Scrollable Conversation List */}
-      <ScrollView
+      <RememberedScroll
+        key={JSON.stringify([filter, searchQuery, relevance, sort])}
+        position={position}
         style={styles.listScroll}
         contentContainerStyle={styles.listContent}
         showsVerticalScrollIndicator={false}
         keyboardShouldPersistTaps="handled"
       >
-        <View style={innerFrameStyle}>
+        <ContentFrame frame={frame}>
           {isLoading && !hasVisibleItems ? (
             <View style={styles.emptyState}>
               <Text style={[styles.emptySubtitle, { color: colors.foregroundMuted }]}>Loading conversations…</Text>
+            </View>
+          ) : searchEmptyState.kind === "searching" && !hasVisibleItems ? (
+            <View style={styles.emptyState}>
+              <View
+                style={[
+                  styles.emptyIconWrap,
+                  {
+                    backgroundColor: colors.surface1,
+                    borderColor: colors.border,
+                  },
+                ]}
+              >
+                <Icon name="Search" size={16} color={colors.foregroundMuted} />
+              </View>
+              <Text style={[styles.emptyTitle, { color: colors.foreground }]}>Searching conversations…</Text>
+              <Text style={[styles.emptySubtitle, { color: colors.foregroundMuted }]}>
+                Looking for matches in titles, providers and messages.
+              </Text>
             </View>
           ) : !hasVisibleItems ? (
             <View style={styles.emptyState}>
@@ -949,24 +1022,58 @@ export function Center({
                 ]}
               >
                 <Icon
-                  name={searchQuery.trim() ? "Search" : "MessageSquare"}
+                  name={searchEmptyState.kind !== "none" ? "Search" : "MessageSquare"}
                   size={16}
                   color={colors.foregroundMuted}
                 />
               </View>
               <Text style={[styles.emptyTitle, { color: colors.foreground }]}>
-                {searchQuery.trim()
+                {searchEmptyState.kind === "elsewhere"
+                  ? `No matching conversations in ${activeFilterLabel}`
+                  : searchEmptyState.kind === "no-results"
                   ? "No matching conversations"
                   : filter === "archived"
                   ? "No archived conversations"
                   : "No conversations"}
               </Text>
               <Text style={[styles.emptySubtitle, { color: colors.foregroundMuted }]}>
-                {searchQuery.trim()
+                {searchEmptyState.kind === "elsewhere"
+                  ? elsewhereSearchHint(searchEmptyState.destinations, searchEmptyState.query)
+                  : searchEmptyState.kind === "no-results"
                   ? "Try a different keyword or clear the search filter."
                   : "Start a new conversation to get going."}
               </Text>
-              {searchQuery.trim() ? (
+              {searchEmptyState.kind === "elsewhere" ? (
+                searchEmptyState.destinations.map((destination) => {
+                  const label = searchDestinationLabel(destination.filter);
+                  return (
+                    <Pressable
+                      key={destination.filter}
+                      accessibilityRole="button"
+                      accessibilityLabel={
+                        destination.filter === "archived"
+                          ? `View archived matches for ${searchEmptyState.query}`
+                          : `View matches in ${label} for ${searchEmptyState.query}`
+                      }
+                      onPress={() => onFilterChange(destination.filter)}
+                      style={({ pressed }) => [
+                        styles.emptyActionBtn,
+                        {
+                          backgroundColor: colors.surface1,
+                          borderColor: colors.border,
+                          opacity: pressed ? 0.75 : 1,
+                        },
+                      ]}
+                    >
+                      <Text style={[styles.emptyActionText, { color: colors.foreground }]}>
+                        {destination.filter === "archived"
+                          ? `View archived matches (${destination.count})`
+                          : `View matches in ${label} (${destination.count})`}
+                      </Text>
+                    </Pressable>
+                  );
+                })
+              ) : searchEmptyState.kind === "no-results" ? (
                 <Pressable
                   accessibilityRole="button"
                   onPress={() => onSearchChange("")}
@@ -1057,8 +1164,8 @@ export function Center({
               ))}
             </>
           )}
-        </View>
-      </ScrollView>
+        </ContentFrame>
+      </RememberedScroll>
 
       {/* Quiet Empty-Workspace Cleanup Footer */}
       {emptyWorkspaceCount > 0 ? (
@@ -1071,7 +1178,7 @@ export function Center({
             },
           ]}
         >
-          <View style={[innerFrameStyle, styles.cleanupInner]}>
+          <ContentFrame frame={frame} style={{ paddingVertical: 8 }} innerStyle={styles.cleanupInner}>
             {confirmCleanup ? (
               <>
                 <Text numberOfLines={1} style={[styles.cleanupLabel, { color: colors.foregroundMuted }]}>
@@ -1129,7 +1236,7 @@ export function Center({
                 </Pressable>
               </>
             )}
-          </View>
+          </ContentFrame>
         </View>
       ) : null}
     </View>
@@ -1151,21 +1258,12 @@ const styles = StyleSheet.create({
     flex: 1,
   },
   header: {
-    paddingHorizontal: 12,
-    paddingTop: 10,
-    paddingBottom: 8,
     borderBottomWidth: StyleSheet.hairlineWidth,
   },
   topBar: {
     flexDirection: "row",
     alignItems: "center",
-    gap: 6,
-  },
-  heading: {
-    flex: 1,
-    fontSize: 16,
-    fontWeight: "600",
-    letterSpacing: -0.1,
+    gap: 8,
   },
   sortTrigger: {
     height: 32,
@@ -1223,24 +1321,23 @@ const styles = StyleSheet.create({
     paddingBottom: 2,
   },
   searchBar: {
-    marginTop: 8,
-    height: 32,
-    paddingHorizontal: 9,
-    borderRadius: 8,
-    borderWidth: 1,
+    height: SEARCH_ROW_HEIGHT,
+    paddingHorizontal: SEARCH_ROW_PADDING_HORIZONTAL,
+    borderRadius: SEARCH_ROW_RADIUS,
+    borderWidth: StyleSheet.hairlineWidth,
     flexDirection: "row",
     alignItems: "center",
-    gap: 7,
+    gap: 8,
   },
   searchInput: {
     flex: 1,
     minWidth: 0,
-    fontSize: 12.5,
-    paddingVertical: 0,
+    fontSize: 13,
+    paddingVertical: 6,
   },
   clearSearchBtn: {
-    width: 20,
-    height: 20,
+    width: 24,
+    height: 24,
     alignItems: "center",
     justifyContent: "center",
   },
@@ -1248,7 +1345,7 @@ const styles = StyleSheet.create({
     flexDirection: "row",
     alignItems: "center",
     gap: 4,
-    paddingTop: 8,
+    height: FILTER_ROW_HEIGHT,
   },
   filterPill: {
     height: 26,
@@ -1271,19 +1368,19 @@ const styles = StyleSheet.create({
     flex: 1,
   },
   listContent: {
-    paddingTop: 4,
+    paddingTop: 0,
     paddingBottom: 20,
   },
   sectionBlock: {
-    marginTop: 6,
+    marginTop: LIST_TOP_PADDING,
   },
   sectionHeader: {
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "space-between",
-    paddingHorizontal: 14,
-    paddingTop: 6,
-    paddingBottom: 4,
+    paddingHorizontal: 4,
+    height: GROUP_HEADER_HEIGHT,
+    marginBottom: GROUP_HEADER_GAP,
   },
   sectionHeaderLeft: {
     flexDirection: "row",
@@ -1313,8 +1410,8 @@ const styles = StyleSheet.create({
     fontWeight: "500",
   },
   rowCard: {
-    marginHorizontal: 8,
-    marginVertical: 1.5,
+    marginTop: 0,
+    marginBottom: 3,
     borderRadius: 8,
     borderWidth: 1,
     position: "relative",
@@ -1330,7 +1427,10 @@ const styles = StyleSheet.create({
     borderBottomRightRadius: 2,
   },
   rowBody: {
-    paddingVertical: 8,
+    // The 1px card border and font metrics put the title 2px below Sessions; keep the title
+    // aligned while preserving the list start and row spacing.
+    paddingTop: 6,
+    paddingBottom: 8,
     paddingHorizontal: 10,
     gap: 3,
   },
@@ -1356,6 +1456,7 @@ const styles = StyleSheet.create({
   rowTitle: {
     flexShrink: 1,
     fontSize: 13.5,
+    lineHeight: ROW_TITLE_LINE_HEIGHT,
     fontWeight: "500",
     letterSpacing: -0.1,
   },
@@ -1517,8 +1618,6 @@ const styles = StyleSheet.create({
   },
   cleanupFooter: {
     borderTopWidth: StyleSheet.hairlineWidth,
-    paddingHorizontal: 12,
-    paddingVertical: 8,
   },
   cleanupInner: {
     flexDirection: "row",

@@ -36,14 +36,22 @@ const row = z.object({
   workspaceId: z.string(),
   title: z.string(),
   provider: z.string(),
+  /** The agent itself is archived. Kept separate from the workspace's archive state for filters. */
   archived: z.boolean(),
+  /** The agent's workspace (or its project) is archived, so Paseo's workspace route shows recovery. */
+  workspaceArchived: z.boolean().default(false),
   status: z.enum(["Needs input", "Failed", "Ready to review", "Working", "Waiting", "Done"]),
   updated: z.number(),
   created: z.number(),
   prompt: z.number(),
 });
 export type Row = z.infer<typeof row>;
-const linkedChat = z.object({ id, title: z.string(), archived: z.boolean() });
+const linkedChat = z.object({
+  id,
+  title: z.string(),
+  archived: z.boolean(),
+  workspaceArchived: z.boolean().default(false),
+});
 export type LinkedChat = z.infer<typeof linkedChat>;
 export const listLinkedChats = defineRpc({
   name: "quick-chat.links",
@@ -101,6 +109,8 @@ export const options = z.object({
 export type Options = z.infer<typeof options>;
 export const request = z.object({ agentId: id, workspaceId: id.optional(), directory: id.optional(), options });
 export type Request = z.infer<typeof request>;
+export const reusedTarget = z.object({ agentId: id, archived: z.boolean() });
+export type ReusedTarget = z.infer<typeof reusedTarget>;
 export const summary = z.object({
   directory: id,
   version: id,
@@ -110,11 +120,13 @@ export const summary = z.object({
   missing: z.number(),
   truncated: z.boolean(),
   copies: z.array(z.object({ name: id, as: id, conflict: z.boolean() })),
+  /** Set when connecting to this target would reuse an existing linked project chat. */
+  reused: reusedTarget.nullable().default(null),
 });
 export type Summary = z.infer<typeof summary>;
 export const preview = defineRpc({ name: "quick-chat.preview", input: request, output: summary });
 export type ChatTarget = { workspaceId: string } | { directory: string };
-const connection = z.object({ agentId: id, workspaceId: id });
+const connection = z.object({ agentId: id, workspaceId: id, reused: z.boolean().default(false) });
 export const directInput = z.union([
   z.strictObject({ agentId: id, workspaceId: id }),
   z.strictObject({ agentId: id, directory: id }),

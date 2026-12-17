@@ -129,6 +129,7 @@ it("limits catalog queries to chat roots and excludes project rows and pins", as
     { id: "archived", cwd: legacy, archivedAt: "2026-12-01", workspaceId: "gone" },
     { id: "native", cwd: path.join(legacy, "2026-12-02", "child") },
     { id: "managed", cwd: dir, workspaceId: "w1" },
+    { id: "orphan", cwd: dir, workspaceId: "archived-space" },
     { id: "project", cwd: other, workspaceId: "work" },
     { id: "linked", cwd: project, labels: { [CONNECTED_FROM_LABEL]: "managed" } },
   ];
@@ -149,11 +150,59 @@ it("limits catalog queries to chat roots and excludes project rows and pins", as
   expect(list.mock.calls.map(([q]) => q.filter)).toEqual(
     [legacy, base].map((cwd) => ({ cwd, includeArchived: true, includeBackground: true }))
   );
-  expect(result.rows.map((a) => a.id)).toEqual(["archived", "native", "managed"]);
-  expect(result.rows[0]?.archived).toBe(true);
+  expect(result.rows.map((a) => a.id)).toEqual(["archived", "native", "managed", "orphan"]);
+  const byId = new Map(result.rows.map((row) => [row.id, row]));
+  expect(byId.get("archived")).toMatchObject({ archived: true, workspaceArchived: true });
+  expect(byId.get("native")).toMatchObject({ archived: false, workspaceArchived: false });
+  expect(byId.get("managed")).toMatchObject({ archived: false, workspaceArchived: false });
+  expect(byId.get("orphan")).toMatchObject({ archived: false, workspaceArchived: true });
   expect(result.pins).toEqual(["archived", "managed"]);
   expect(result.empty).toEqual([{ id: "w2", path: store.data.sessions.w2 }]);
   expect(store.data.pins).toContain("project");
+});
+
+it("does not mark a workspace archived when only the cwd-filtered listing omits it", async () => {
+  const active = { id: "w1", workspaceDirectory: dir, background: true };
+  const list = vi.fn(async () => ({
+    entries: [{ agent: { id: "managed", cwd: dir, workspaceId: "w1", provider: "codex", status: "idle" } }],
+    pageInfo: {},
+  }));
+  const spaces = vi.fn(async ({ filter }: { filter?: { cwd?: string } }) => ({
+    entries: filter?.cwd ? [] : [active],
+    pageInfo: {},
+  }));
+  const api = { agents: { list }, workspaces: { list: spaces } } as unknown as PaseoApi;
+  const result = await snapshot(api, store, chats);
+  expect(result.rows[0]).toMatchObject({ id: "managed", workspaceArchived: false });
+  expect(spaces).toHaveBeenCalledWith(expect.objectContaining({ filter: expect.not.objectContaining({ cwd: expect.anything() }) }));
+});
+
+it("asks the host about a workspace omitted by the listing before marking it archived", async () => {
+  const active = { id: "w1", workspaceDirectory: dir, background: true };
+  const list = vi.fn(async () => ({
+    entries: [{ agent: { id: "managed", cwd: dir, workspaceId: "w1", provider: "codex", status: "idle" } }],
+    pageInfo: {},
+  }));
+  const spaces = vi.fn(async () => ({ entries: [], pageInfo: {} }));
+  const refresh = vi.fn(async () => active);
+  const api = {
+    agents: { list },
+    workspaces: { list: spaces, ref: () => ({ refresh }) },
+  } as unknown as PaseoApi;
+  const result = await snapshot(api, store, chats);
+  expect(result.rows[0]).toMatchObject({ id: "managed", workspaceArchived: false });
+  expect(refresh).toHaveBeenCalledTimes(1);
+});
+
+it("marks a workspace missing from every active listing as archived or unavailable", async () => {
+  const list = vi.fn(async () => ({
+    entries: [{ agent: { id: "gone", cwd: dir, workspaceId: "archived-ws", provider: "codex", status: "idle" } }],
+    pageInfo: {},
+  }));
+  const spaces = vi.fn(async () => ({ entries: [], pageInfo: {} }));
+  const api = { agents: { list }, workspaces: { list: spaces } } as unknown as PaseoApi;
+  const result = await snapshot(api, store, chats);
+  expect(result.rows[0]).toMatchObject({ id: "gone", workspaceArchived: true });
 });
 
 it.each(["all", "prj_old"])("ignores saved scope %s and keeps the sort order and sessions", async (scope) => {
@@ -176,23 +225,38 @@ it.each(["all", "prj_old"])("ignores saved scope %s and keeps the sort order and
 it("looks up linked destinations by source label, including archived targets on later pages", async () => {
   const list = vi.fn()
     .mockResolvedValueOnce({
-      entries: [{ agent: { id: "target", title: "Project" } }],
+      entries: [
+        { agent: { id: "target", title: "Project", workspaceId: "active-ws" } },
+        { agent: { id: "active-in-archived", title: "Archived workspace", workspaceId: "gone" } },
+        { agent: { id: "loose", title: "Loose" } },
+      ],
       pageInfo: { hasMore: true, nextCursor: "next" },
     })
     .mockResolvedValueOnce({
-      entries: [{ agent: { id: "old", title: "Older", archivedAt: "2026-12-01" } }],
+      entries: [
+        { agent: { id: "old", title: "Older", archivedAt: "2026-12-01", workspaceId: "active-ws" } },
+        { agent: { id: "both", title: "Both", archivedAt: "2026-12-01", workspaceId: "gone" } },
+      ],
       pageInfo: {},
     });
-  const targets = await linkedChats({ agents: { list } } as unknown as PaseoApi, "a");
+  const workspaces = vi.fn(async () => ({
+    entries: [{ id: "active-ws", workspaceDirectory: project }],
+    pageInfo: {},
+  }));
+  const targets = await linkedChats({ agents: { list }, workspaces: { list: workspaces } } as unknown as PaseoApi, "a");
   expect(targets).toEqual([
-    { id: "target", title: "Project", archived: false },
-    { id: "old", title: "Older", archived: true },
+    { id: "target", title: "Project", archived: false, workspaceArchived: false },
+    { id: "active-in-archived", title: "Archived workspace", archived: false, workspaceArchived: true },
+    { id: "loose", title: "Loose", archived: false, workspaceArchived: false },
+    { id: "old", title: "Older", archived: true, workspaceArchived: false },
+    { id: "both", title: "Both", archived: true, workspaceArchived: true },
   ]);
   expect(list).toHaveBeenCalledTimes(2);
   for (const [query] of list.mock.calls) {
     expect(query.filter).toEqual({ labels: { [CONNECTED_FROM_LABEL]: "a" }, includeArchived: true, includeBackground: true });
   }
   expect(list.mock.calls[1]?.[0].page.cursor).toBe("next");
+  expect(workspaces).toHaveBeenCalledWith({ filter: { includeBackground: true }, page: { limit: 200 } });
 });
 
 it("requires one direct destination and rejects transfer options on the direct endpoint", () => {
@@ -206,4 +270,19 @@ it("requires one direct destination and rejects transfer options on the direct e
 it("rejects managed subdirectories as connection destinations", async () => {
   await expect(projectDirectory(path.join(dir, "outputs"), chats, store)).rejects.toThrow(/outside Quick Chat/);
   await expect(projectDirectory(project, chats, store)).resolves.toBe(project);
+});
+
+it("does not report a workspace archived when the host refresh fails transiently", async () => {
+  const list = vi.fn(async () => ({
+    entries: [{ agent: { id: "managed", cwd: dir, workspaceId: "w1", provider: "codex", status: "idle" } }],
+    pageInfo: {},
+  }));
+  const spaces = vi.fn(async () => ({ entries: [], pageInfo: {} }));
+  const refresh = vi.fn(async () => { throw new Error("daemon busy"); });
+  const api = {
+    agents: { list },
+    workspaces: { list: spaces, ref: () => ({ refresh }) },
+  } as unknown as PaseoApi;
+  const result = await snapshot(api, store, chats);
+  expect(result.rows[0]).toMatchObject({ id: "managed", workspaceArchived: false });
 });

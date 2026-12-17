@@ -10,6 +10,7 @@ import {
 } from "react-native";
 import { Icon, ScrollView, TextInput } from "@getpaseo/plugin/client/ui";
 import type { Summary } from "../shared/rpc";
+import { reconnectSummary, reuseNotice } from "./reconnect";
 import { transferNotes } from "./transfer-notes";
 
 /* ============================================================================
@@ -45,6 +46,7 @@ export type ConversationFilter = "all" | ConversationStatus;
 export type ConversationSort = "activity" | "prompt" | "created";
 
 export interface ConversationItem {
+  match?: import("../shared/history/contracts").AgentMatch;
   linked?: boolean;
   id: string;
   title: string;
@@ -60,6 +62,17 @@ export interface ConversationItem {
 }
 
 export interface CenterProps {
+  tabs: React.ReactNode;
+  /** Host-defined compact layout, shared with the Sessions page. */
+  compact?: boolean;
+  /** Measured panel frame shared with the Sessions page so switching tabs never jumps. */
+  frame?: import("./content-layout").ContentFrameMetrics;
+  position: import("./conversation-navigation").ListPosition;
+  relevance: boolean;
+  searchOrder: React.ReactNode;
+  searching: boolean;
+  searchNotice?: string;
+  onSubmitSearch: () => void;
   pinsFirst?: boolean;
   theme?: QuickChatTheme;
   conversations: ConversationItem[];
@@ -88,7 +101,7 @@ export interface CenterProps {
   onMenuOpen: (conversationId: string) => void;
   onLinkProject: (conversationId: string) => void;
   onOpenFiles: (conversationId: string) => void;
-  onConnectConversation: (conversationId: string) => void;
+  onConnectConversation: (conversationId: string, reconnect?: boolean) => void;
   onCleanupEmptyWorkspaces: () => void;
 }
 
@@ -163,6 +176,8 @@ export interface TransferViewProps {
   preview: Summary | null;
   files: TransferFileSelection[];
   archiveAfterTransfer: boolean;
+  reconnect?: boolean;
+  reused?: Summary["reused"];
   isConnecting?: boolean;
   errorMessage?: string | null;
   onRetry: () => void;
@@ -927,6 +942,8 @@ export function TransferView({
   preview,
   files,
   archiveAfterTransfer,
+  reconnect = false,
+  reused = null,
   isConnecting = false,
   errorMessage,
   onRetry,
@@ -956,11 +973,16 @@ export function TransferView({
   const selectedFilesCount = useMemo(() => files.filter((f) => f.selected).length, [files]);
   const previewText = preview?.text ?? (errorMessage ? "Preview unavailable." : "Preparing preview…");
   const notes = preview && transferNotes(preview);
+  const reuse = reused ? reuseNotice(reused) : null;
+  const confirm = reconnect ? reconnectSummary(targetFolderPath, archiveAfterTransfer) : null;
 
   const unresolvedConflictsCount = useMemo(() => files.filter((f) => isFileConflictUnresolved(f)).length, [files]);
 
   const canConnect =
-    ready && targetFolderPath.trim().length > 0 && unresolvedConflictsCount === 0 && !isConnecting;
+    ready &&
+    targetFolderPath.trim().length > 0 &&
+    (reused ? !reused.archived : unresolvedConflictsCount === 0) &&
+    !isConnecting;
 
   const updateContentOption = (key: keyof TransferContentOptions, value: boolean) => {
     onContentOptionsChange({
@@ -981,64 +1003,104 @@ export function TransferView({
     }
   };
 
-  const renderPreviewPanel = () => (
-    <View style={styles.transferSection}>
-      <SectionHeader
-        label="Transfer preview"
-        colors={colors}
-        rightAccessory={
-          preview ? (
-            <Text style={[styles.sectionMetaLabel, styles.tabularText, { color: colors.foregroundMuted }]}>
-              {formatCompactCount(preview.text.length)}
-              {preview.truncated ? ` of ${formatCompactCount(preview.length)}` : ""} chars
-            </Text>
-          ) : null
-        }
-      />
+  const renderPreviewPanel = () => {
+    if (reuse) {
+      return (
+        <View style={styles.transferSection}>
+          <SectionHeader label="Existing project chat" colors={colors} />
+          <View style={styles.transferFieldWrap}>
+            <View
+              style={{
+                flexDirection: "row",
+                alignItems: "flex-start",
+                gap: 8,
+                padding: 12,
+                borderRadius: 8,
+                borderWidth: StyleSheet.hairlineWidth,
+                borderColor: reused?.archived ? colors.statusDanger : colors.border,
+                backgroundColor: colors.surface1,
+              }}
+            >
+              <Icon
+                name={reused?.archived ? "AlertCircle" : "Info"}
+                size={14}
+                color={reused?.archived ? colors.statusDanger : colors.foregroundMuted}
+              />
+              <Text
+                style={{
+                  flex: 1,
+                  fontSize: 12,
+                  lineHeight: 17,
+                  color: reused?.archived ? colors.statusDanger : colors.foregroundMuted,
+                }}
+              >
+                No new preview will be sent. Reconnecting reuses the linked project chat; your selected history and
+                files are ignored.
+              </Text>
+            </View>
+          </View>
+        </View>
+      );
+    }
+    return (
+      <View style={styles.transferSection}>
+        <SectionHeader
+          label="Transfer preview"
+          colors={colors}
+          rightAccessory={
+            preview ? (
+              <Text style={[styles.sectionMetaLabel, styles.tabularText, { color: colors.foregroundMuted }]}>
+                {formatCompactCount(preview.text.length)}
+                {preview.truncated ? ` of ${formatCompactCount(preview.length)}` : ""} chars
+              </Text>
+            ) : null
+          }
+        />
 
-      {notes?.limit ? (
+        {notes?.limit ? (
+          <View
+            style={[
+              styles.truncationBanner,
+              {
+                backgroundColor: colors.surface1,
+                borderBottomColor: colors.border,
+              },
+            ]}
+          >
+            <Icon name="Info" size={14} color={colors.foregroundMuted} />
+            <Text style={[styles.truncationDetails, { color: colors.foregroundMuted }]}>
+              {notes.limit}
+            </Text>
+          </View>
+        ) : null}
+
         <View
           style={[
-            styles.truncationBanner,
+            styles.transferPreviewReader,
             {
               backgroundColor: colors.surface1,
-              borderBottomColor: colors.border,
+              borderColor: colors.border,
             },
           ]}
         >
-          <Icon name="Info" size={14} color={colors.foregroundMuted} />
-          <Text style={[styles.truncationDetails, { color: colors.foregroundMuted }]}>
-            {notes.limit}
-          </Text>
+          <ScrollView
+            style={isWide ? styles.transferPreviewScrollWide : styles.transferPreviewScrollCompact}
+            contentContainerStyle={styles.previewTextPad}
+          >
+            {previewText.trim().length > 0 ? (
+              <Text selectable style={[styles.previewBodyText, { color: colors.foreground }]}>
+                {previewText}
+              </Text>
+            ) : (
+              <Text style={[styles.previewEmptyText, { color: colors.foregroundMuted }]}>
+                Enable at least one context option to preview carried-over content.
+              </Text>
+            )}
+          </ScrollView>
         </View>
-      ) : null}
-
-      <View
-        style={[
-          styles.transferPreviewReader,
-          {
-            backgroundColor: colors.surface1,
-            borderColor: colors.border,
-          },
-        ]}
-      >
-        <ScrollView
-          style={isWide ? styles.transferPreviewScrollWide : styles.transferPreviewScrollCompact}
-          contentContainerStyle={styles.previewTextPad}
-        >
-          {previewText.trim().length > 0 ? (
-            <Text selectable style={[styles.previewBodyText, { color: colors.foreground }]}>
-              {previewText}
-            </Text>
-          ) : (
-            <Text style={[styles.previewEmptyText, { color: colors.foregroundMuted }]}>
-              Enable at least one context option to preview carried-over content.
-            </Text>
-          )}
-        </ScrollView>
       </View>
-    </View>
-  );
+    );
+  };
 
   const renderConfigurationBody = () => (
     <>
@@ -1128,6 +1190,91 @@ export function TransferView({
         </View>
       </View>
 
+      {confirm ? (
+        <View style={styles.transferSection}>
+          <SectionHeader label="Confirm reconnect" colors={colors} />
+          <View style={styles.transferFieldWrap}>
+            <View
+              style={{
+                borderRadius: 8,
+                borderWidth: StyleSheet.hairlineWidth,
+                borderColor: colors.border,
+                backgroundColor: colors.surface1,
+                padding: 12,
+                gap: 8,
+              }}
+            >
+              <View style={{ flexDirection: "row", alignItems: "flex-start", gap: 8 }}>
+                <Icon name="Folder" size={14} color={colors.foregroundMuted} />
+                <View style={{ flex: 1, minWidth: 0, gap: 1 }}>
+                  <Text style={{ fontSize: 11, fontWeight: "600", color: colors.foregroundMuted }}>Target</Text>
+                  <Text selectable style={{ fontSize: 13, lineHeight: 18, color: colors.foreground }}>
+                    {confirm.target}
+                  </Text>
+                </View>
+              </View>
+              <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
+                <Icon name="Archive" size={14} color={colors.foregroundMuted} />
+                <Text style={{ flex: 1, fontSize: 12, lineHeight: 17, color: colors.foreground }}>
+                  {confirm.outcome}
+                </Text>
+              </View>
+            </View>
+          </View>
+        </View>
+      ) : null}
+
+      {reuse ? (
+        <View style={styles.transferSection}>
+          <View style={styles.transferFieldWrap}>
+            <View
+              style={{
+                flexDirection: "row",
+                alignItems: "flex-start",
+                gap: 8,
+                padding: 12,
+                borderRadius: 8,
+                borderWidth: StyleSheet.hairlineWidth,
+                borderColor: reuse.tone === "warning" ? colors.statusDanger : colors.border,
+                backgroundColor: colors.surface1,
+              }}
+            >
+              <Icon
+                name={reuse.tone === "warning" ? "AlertCircle" : "Info"}
+                size={14}
+                color={reuse.tone === "warning" ? colors.statusDanger : colors.foregroundMuted}
+              />
+              <Text
+                style={{
+                  flex: 1,
+                  fontSize: 12,
+                  lineHeight: 17,
+                  color: reuse.tone === "warning" ? colors.statusDanger : colors.foreground,
+                }}
+              >
+                {reuse.message}
+              </Text>
+            </View>
+          </View>
+        </View>
+      ) : null}
+
+      {reconnect ? (
+        <View style={styles.transferSection}>
+          <SectionHeader label="After reconnecting" colors={colors} />
+          <ToggleOptionRow
+            icon="Archive"
+            title="Archive quick chat"
+            description="Move this quick conversation to Archived after reconnecting"
+            value={archiveAfterTransfer}
+            onChange={onArchivePreferenceChange}
+            colors={colors}
+          />
+        </View>
+      ) : null}
+
+      {!reuse ? (
+        <>
       {/* Context Toggles */}
       <View style={styles.transferSection}>
         <SectionHeader label="Context to carry over" colors={colors} />
@@ -1336,19 +1483,23 @@ export function TransferView({
           })
         )}
       </View>
+        </>
+      ) : null}
 
       {/* Archive Preference */}
-      <View style={styles.transferSection}>
-        <SectionHeader label="After connecting" colors={colors} />
-        <ToggleOptionRow
-          icon="Archive"
-          title="Archive quick chat"
-          description="Move this quick conversation to Archived once connected"
-          value={archiveAfterTransfer}
-          onChange={onArchivePreferenceChange}
-          colors={colors}
-        />
-      </View>
+      {!reconnect ? (
+        <View style={styles.transferSection}>
+          <SectionHeader label="After connecting" colors={colors} />
+          <ToggleOptionRow
+            icon="Archive"
+            title="Archive quick chat"
+            description="Move this quick conversation to Archived once connected"
+            value={archiveAfterTransfer}
+            onChange={onArchivePreferenceChange}
+            colors={colors}
+          />
+        </View>
+      ) : null}
 
       {!isWide ? renderPreviewPanel() : null}
     </>
@@ -1369,7 +1520,9 @@ export function TransferView({
             <Icon name="ArrowLeft" size={16} color={colors.foreground} />
           </Pressable>
           <View style={styles.headerTitleStack}>
-            <Text style={[styles.pageTitle, { color: colors.foreground }]}>Connect to project</Text>
+            <Text style={[styles.pageTitle, { color: colors.foreground }]}>
+              {reconnect ? "Reconnect to project" : "Connect to project"}
+            </Text>
             <Text style={[styles.headerSubtitle, { color: colors.foregroundMuted }]} numberOfLines={1}>
               {conversationTitle}
             </Text>
@@ -1457,17 +1610,28 @@ export function TransferView({
               styles.footerStatusNote,
               styles.tabularText,
               {
-                color: unresolvedConflictsCount > 0 ? colors.statusDanger : colors.foregroundMuted,
+                color:
+                  (!reused && unresolvedConflictsCount > 0) || reused?.archived
+                    ? colors.statusDanger
+                    : colors.foregroundMuted,
               },
             ]}
             numberOfLines={1}
           >
-            {unresolvedConflictsCount > 0
+            {!reused && unresolvedConflictsCount > 0
               ? `${unresolvedConflictsCount} ${
                   unresolvedConflictsCount === 1 ? "conflict" : "conflicts"
                 } to resolve`
               : targetFolderPath.trim().length === 0
               ? "Choose a target folder"
+              : reused?.archived
+              ? "Restore the existing project chat first"
+              : reused
+              ? "Existing project chat reused; nothing new will be sent"
+              : reconnect
+              ? archiveAfterTransfer
+                ? "Target confirmed · archive quick chat"
+                : "Target confirmed · keep quick chat"
               : notes?.files}
           </Text>
         </View>
@@ -1486,7 +1650,13 @@ export function TransferView({
         >
           <Icon name="ArrowUpRight" size={14} color={colors.surface0} />
           <Text style={[styles.primaryBtnLabel, { color: colors.surface0 }]}>
-            {isConnecting ? "Connecting…" : "Connect"}
+            {isConnecting
+              ? reconnect
+                ? "Reconnecting…"
+                : "Connecting…"
+              : reconnect
+              ? "Confirm reconnect"
+              : "Connect"}
           </Text>
         </Pressable>
       </View>

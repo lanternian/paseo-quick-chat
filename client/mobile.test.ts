@@ -29,8 +29,8 @@ it("keeps browser-only code out of the client", async () => {
   const roots = ["../client/", "../shared/"].map((dir) => new URL(dir, import.meta.url));
   const files = [new URL("../index.client.tsx", import.meta.url)];
   for (const root of roots) {
-    for (const name of await readdir(root)) {
-      if (/\.tsx?$/.test(name) && !name.endsWith(".test.ts")) files.push(new URL(name, root));
+    for (const name of await readdir(root, { recursive: true })) {
+      if (/\.tsx?$/.test(name) && !name.endsWith(".test.ts")) files.push(new URL(name.replaceAll("\\", "/"), root));
     }
   }
   const problems: string[] = [];

@@ -1,8 +1,22 @@
 import type { PluginClientContext } from "@getpaseo/plugin/client";
 import { Icon, ScrollView, TextInput, useToast } from "@getpaseo/plugin/client/ui";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { Fragment, useEffect, useMemo, useRef, useState } from "react";
 import { ActivityIndicator, Platform, Pressable, Text, View } from "react-native";
 import { connectDirect, findFolders, listProjects, type ChatTarget, type ProjectChoice } from "../shared/rpc";
+import { createOnceGate, pickerAction } from "./reconnect";
+import { isImeComposing, pickerKeyAction } from "./project-picker-keys";
+import {
+  activeExplicitKey,
+  buildPickerListing,
+  choosePickerRow,
+  createPickerSearchSelection,
+  deduplicateFolderRows,
+  filterProjects,
+  resolveHighlightIndex,
+  resolveSubmitRow,
+  stepHighlightKey,
+  updatePickerQuery,
+} from "./project-picker-search";
 import { describe, type Theme } from "./ui";
 
 type Rpc = PluginClientContext["rpc"];
@@ -17,6 +31,8 @@ interface Row {
   key: string;
   title: string;
   subtitle: string;
+  directory: string;
+  shortDirectory: string;
   icon: string;
   target: ChatTarget;
 }
@@ -26,10 +42,6 @@ const baseName = (path: string) =>
     .replace(/[\\/]+$/, "")
     .split(/[\\/]/)
     .pop() || path;
-/** Letters and digits only, lower case: spaces, "-", "_" and capitals don't matter. */
-const squash = (text: string) => text.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, "");
-const samePath = (a: string, b: string) =>
-  a.replace(/[\\/]+$/, "").toLowerCase() === b.replace(/[\\/]+$/, "").toLowerCase();
 
 /**
  * Picks a saved project, an open workspace or a folder on the host.
@@ -43,6 +55,8 @@ export function ProjectPicker({
   compact,
   onCancel,
   startAdvanced = false,
+  reconnect = false,
+  holdDirect = false,
   onReview,
   onConnected,
   maxShown = MAX_SHOWN,
@@ -54,6 +68,9 @@ export function ProjectPicker({
   compact?: boolean;
   onCancel?(): void;
   startAdvanced?: boolean;
+  reconnect?: boolean;
+  /** Until linked-chat status is known, keep selections on the review path without changing the copy. */
+  holdDirect?: boolean;
   onReview(target: ChatTarget): void | Promise<void>;
   onConnected(agentId: string): void;
   maxShown?: number;
@@ -62,13 +79,14 @@ export function ProjectPicker({
 
   const [projects, setProjects] = useState<ProjectChoice[] | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [query, setQuery] = useState("");
+  const [search, setSearch] = useState(() => createPickerSearchSelection());
   const [folders, setFolders] = useState<{ query: string; rows: Row[]; error: string | null } | null>(null);
-  const [highlight, setHighlight] = useState(0);
+  const [hoveredKey, setHoveredKey] = useState<string | null>(null);
   const toast = useToast();
   const [advanced, setAdvanced] = useState(startAdvanced);
   const [busy, setBusy] = useState<string | null>(null);
   const submitting = useRef(false);
+  const selectGate = useRef(createOnceGate());
   const input = useRef<{ focus(): void; isFocused?(): boolean } | null>(null);
 
   // The popover moves focus to itself once it has opened (after its animation), so autoFocus, or one
@@ -103,6 +121,7 @@ export function ProjectPicker({
   }, [rpc]);
 
   // Folder search runs on the host, a moment after typing stops.
+  const query = search.query;
   const needle = query.trim();
   useEffect(() => {
     if (!needle) return setFolders(null);
@@ -118,6 +137,8 @@ export function ProjectPicker({
               key: `dir:${folder.directory}`,
               title: baseName(folder.directory),
               subtitle: folder.shortDirectory,
+              directory: folder.directory,
+              shortDirectory: folder.shortDirectory,
               icon: "Folder",
               target: { directory: folder.directory },
             })),
@@ -131,41 +152,69 @@ export function ProjectPicker({
     };
   }, [rpc, needle]);
 
-  const { projectRows, folderRows } = useMemo(() => {
+  const listing = useMemo(() => {
     // As the folder search does: "rename me" finds rename-me-test, renameMe and rename_me.
-    const lower = squash(needle);
-    const matching = (projects ?? []).filter(
-      (p) => !lower || squash(p.label).includes(lower) || squash(p.directory).includes(lower)
-    );
+    const matching = filterProjects(projects ?? [], needle);
     const projectRows: Row[] = matching.slice(0, maxShown).map((p) => ({
       key: p.workspaceId ?? `project:${p.directory}`,
       title: p.label,
       subtitle: p.shortDirectory,
+      directory: p.directory,
+      shortDirectory: p.shortDirectory,
       icon: p.worktree ? "GitBranch" : "FolderOpen",
       target: p.workspaceId ? { workspaceId: p.workspaceId } : { directory: p.directory },
     }));
     // A saved project or an open workspace takes precedence over a duplicate folder.
     const listed = projects ?? [];
-    const folderRows = (folders?.query === needle ? folders.rows : []).filter(
-      (row) =>
-        "directory" in row.target &&
-        !listed.some((p) => samePath(p.directory, (row.target as { directory: string }).directory))
-    );
-    return { projectRows, folderRows };
-  }, [projects, folders, needle, maxShown]);
+    const foldersPending = needle.length > 0 && folders?.query !== needle;
+    const folderRows = deduplicateFolderRows(folders?.query === needle ? folders.rows : [], listed);
+    return buildPickerListing({
+      projectRows,
+      folderRows,
+      query: needle,
+      foldersPending,
+      hostLabel,
+    });
+  }, [projects, folders, needle, maxShown, hostLabel]);
 
-  const rows = [...projectRows, ...folderRows];
-  useEffect(() => setHighlight(0), [needle]);
+  const rows = listing.rows;
+  const explicitKey = activeExplicitKey(search);
+  const highlight = resolveHighlightIndex(listing, explicitKey);
+  useEffect(() => {
+    setHoveredKey(null);
+  }, [search.revision]);
 
   const connect = async (row: Row) => {
     // Web may emit both Enter and submit before React renders the busy state.
     if (submitting.current) return;
-    submitting.current = true;
-    try {
-      if (advanced) {
-        await onReview(row.target);
+    if (pickerAction({ reconnect: reconnect || holdDirect, advanced }) === "review") {
+      if (reconnect) {
+        // Once a reconnect target is chosen, the picker must never send again during the screen switch.
+        if (!selectGate.current.take()) return;
+        submitting.current = true;
+        setBusy(row.key);
+        try {
+          await onReview(row.target);
+        } catch (failure) {
+          selectGate.current.reset();
+          submitting.current = false;
+          setBusy(null);
+          toast.show(describe(failure), { variant: "error" });
+        }
         return;
       }
+      submitting.current = true;
+      try {
+        await onReview(row.target);
+      } catch (failure) {
+        toast.show(describe(failure), { variant: "error" });
+      } finally {
+        submitting.current = false;
+      }
+      return;
+    }
+    submitting.current = true;
+    try {
       setBusy(row.key);
       const { agentId: destination } = await rpc(connectDirect, { agentId, ...row.target });
       onConnected(destination);
@@ -183,6 +232,7 @@ export function ProjectPicker({
   const scrollY = useRef(0);
   const viewHeight = useRef(LIST_HEIGHT);
   useEffect(() => {
+    if (highlight === null) return;
     const frame = rowFrames.current.get(highlight);
     if (!frame) return;
     // The section label above the first row of each group comes along when scrolling up.
@@ -193,18 +243,22 @@ export function ProjectPicker({
       list.current?.scrollTo({ y: bottom - viewHeight.current, animated: false });
   }, [highlight]);
 
-  const onKey = (event: { nativeEvent: { key: string }; preventDefault?(): void; stopPropagation?(): void }) => {
-    const key = event.nativeEvent.key;
-    if (key === "ArrowDown" || key === "ArrowUp") {
+  const onKey = (event: { nativeEvent: { key: string; isComposing?: boolean; keyCode?: number }; preventDefault?(): void; stopPropagation?(): void }) => {
+    const action = pickerKeyAction(event);
+    // Leave composing keys to the input method; in particular react-native-web calls onKeyPress
+    // before filtering the matching submit, so Enter here would otherwise connect.
+    if (action === "ignore") return;
+    if (action === "next" || action === "previous") {
       event.preventDefault?.();
       event.stopPropagation?.();
-      if (rows.length) setHighlight((at) => (at + (key === "ArrowDown" ? 1 : rows.length - 1)) % rows.length);
-    } else if (key === "Enter") {
+      const nextKey = stepHighlightKey(listing, highlight, action);
+      if (nextKey) setSearch((prev) => choosePickerRow(prev, nextKey));
+    } else if (action === "connect") {
       event.preventDefault?.();
       event.stopPropagation?.();
-      const row = rows[highlight];
+      const row = resolveSubmitRow(listing, explicitKey);
       if (row) void connect(row);
-    } else if (key === "Escape" && !submitting.current) onCancel?.();
+    } else if (action === "cancel" && !submitting.current) onCancel?.();
   };
 
   const divider = { height: 1, backgroundColor: colors.border };
@@ -219,17 +273,31 @@ export function ProjectPicker({
     </Text>
   );
 
+  const review = reconnect || advanced;
+  const reviewLabel = reconnect ? "Review reconnect to" : "Review transfer to";
   const renderRow = (row: Row, index: number) => {
     const active = index === highlight;
+    const hovered = hoveredKey === row.key;
     return (
       <Pressable
         key={row.key}
         accessibilityRole="button"
-        accessibilityLabel={`${advanced ? "Review transfer to" : "Continue in"} ${row.title}`}
-        accessibilityHint={advanced ? "Choose context and files" : "Continue this chat with a project agent"}
+        accessibilityLabel={`${review ? reviewLabel : "Continue in"} ${row.title}`}
+        accessibilityHint={
+          reconnect
+            ? "Choose this target and confirm before reconnecting"
+            : advanced
+            ? "Choose context and files"
+            : "Continue this chat with a project agent"
+        }
         disabled={busy !== null}
         onPress={() => void connect(row)}
-        onHoverIn={() => setHighlight(index)}
+        onHoverIn={() => {
+          setHoveredKey(row.key);
+          // For full-path queries, hover gives visual feedback without arming Enter on a similar row.
+          if (!listing.fullPathQuery) setSearch((prev) => choosePickerRow(prev, row.key));
+        }}
+        onHoverOut={() => setHoveredKey((current) => (current === row.key ? null : current))}
         onLayout={(event) => rowFrames.current.set(index, event.nativeEvent.layout)}
         style={({ pressed }) => ({
           flexDirection: "row",
@@ -237,7 +305,7 @@ export function ProjectPicker({
           gap: 12,
           paddingHorizontal: 14,
           paddingVertical: 8,
-          backgroundColor: active || pressed ? colors.surface2 : "transparent",
+          backgroundColor: active || hovered || pressed ? colors.surface2 : "transparent",
           opacity: busy && busy !== row.key ? 0.5 : 1,
         })}
       >
@@ -285,10 +353,28 @@ export function ProjectPicker({
         onScroll={(event) => (scrollY.current = event.nativeEvent.contentOffset.y)}
         onLayout={(event) => (viewHeight.current = event.nativeEvent.layout.height)}
       >
-        {projectRows.length ? section("Projects") : null}
-        {projectRows.map((row, i) => renderRow(row, i))}
-        {folderRows.length ? section(`Folders on ${hostLabel ?? "this host"}`) : null}
-        {folderRows.map((row, i) => renderRow(row, projectRows.length + i))}
+        {listing.waitingForExactMatch && rows.length > 0 ? (
+          <Text style={{ ...muted, paddingHorizontal: 14, paddingTop: 6, paddingBottom: 2 }}>
+            Searching for exact folder…
+          </Text>
+        ) : listing.fullPathQuery && listing.exactMatchIndex === null && !listing.waitingForExactMatch && rows.length > 0 ? (
+          <Text style={{ ...muted, paddingHorizontal: 14, paddingTop: 6, paddingBottom: 2 }}>
+            No exact match for “{needle}”. Select a similar target explicitly.
+          </Text>
+        ) : null}
+        {(() => {
+          let offset = 0;
+          return listing.sections.map((group) => {
+            const start = offset;
+            offset += group.rows.length;
+            return (
+              <Fragment key={group.key}>
+                {section(group.label)}
+                {group.rows.map((row, i) => renderRow(row, start + i))}
+              </Fragment>
+            );
+          });
+        })()}
         {rows.length === 0 ? (
           <Text style={{ ...muted, fontSize: 13, paddingHorizontal: 14, paddingVertical: 10 }}>
             {!needle
@@ -315,15 +401,26 @@ export function ProjectPicker({
           paddingBottom: 10,
         }}
       >
-        <Text style={{ color: colors.foreground, fontSize: 13, fontWeight: "600" }}>Connect to project</Text>
+        <Text style={{ color: colors.foreground, fontSize: 13, fontWeight: "600" }}>
+          {reconnect ? "Reconnect to a project" : "Connect to project"}
+        </Text>
         {hostLabel ? <Text style={muted}>{hostLabel}</Text> : null}
       </View>
+      {reconnect ? (
+        <Text style={{ ...muted, paddingHorizontal: 14, paddingBottom: 10 }}>
+          Choose a project, then confirm the target and archive option. Selecting a project here won't send anything yet.
+        </Text>
+      ) : null}
       <TextInput
         editable={!busy}
         value={query}
-        onChangeText={setQuery}
+        onChangeText={(nextQuery) => setSearch((prev) => updatePickerQuery(prev, nextQuery))}
         onKeyPress={onKey}
-        onSubmitEditing={() => rows[highlight] && void connect(rows[highlight]!)}
+        onSubmitEditing={(event) => {
+          if (isImeComposing(event as { nativeEvent?: { isComposing?: boolean; keyCode?: number } })) return;
+          const row = resolveSubmitRow(listing, explicitKey);
+          if (row) void connect(row);
+        }}
         ref={input as never}
         placeholder="Search projects and folders…"
         placeholderTextColor={colors.foregroundMuted}
@@ -345,43 +442,52 @@ export function ProjectPicker({
       <View style={divider} />
       {body}
       <View style={divider} />
-      <Pressable
-        accessibilityRole="switch"
-        accessibilityLabel="Advanced options"
-        accessibilityState={{ checked: advanced, disabled: !!busy }}
-        disabled={!!busy}
-        onPress={() => {
-          setAdvanced((value) => !value);
-          if (!compact) input.current?.focus();
-        }}
-        style={({ pressed }) => ({
-          flexDirection: "row",
-          alignItems: "center",
-          gap: 10,
-          paddingVertical: 9,
-          paddingHorizontal: 14,
-          backgroundColor: pressed ? colors.surface2 : "transparent",
-        })}
-      >
-        <Icon name="SlidersHorizontal" size={15} color={colors.foregroundMuted} />
-        <View style={{ flex: 1 }}>
-          <Text style={{ color: colors.foreground, fontSize: theme.fontSize?.base ?? 14 }}>Advanced options</Text>
-          <Text style={muted}>{advanced ? "Choose a project to review context and files" : "Off · Messages and tool summaries only"}</Text>
+      {reconnect ? (
+        <View style={{ flexDirection: "row", alignItems: "center", gap: 10, paddingVertical: 9, paddingHorizontal: 14 }}>
+          <Icon name="Info" size={15} color={colors.foregroundMuted} />
+          <Text style={{ ...muted, flex: 1 }}>
+            You'll confirm the target and archive option before reconnecting.
+          </Text>
         </View>
-        <View style={{
-          width: 30, height: 18, borderRadius: 9, padding: 3,
-          alignItems: advanced ? "flex-end" : "flex-start",
-          backgroundColor: advanced ? colors.foreground : colors.border,
-        }}>
-          <View style={{ width: 12, height: 12, borderRadius: 6, backgroundColor: colors.surface0 }} />
-        </View>
-      </Pressable>
+      ) : (
+        <Pressable
+          accessibilityRole="switch"
+          accessibilityLabel="Advanced options"
+          accessibilityState={{ checked: advanced, disabled: !!busy }}
+          disabled={!!busy}
+          onPress={() => {
+            setAdvanced((value) => !value);
+            if (!compact) input.current?.focus();
+          }}
+          style={({ pressed }) => ({
+            flexDirection: "row",
+            alignItems: "center",
+            gap: 10,
+            paddingVertical: 9,
+            paddingHorizontal: 14,
+            backgroundColor: pressed ? colors.surface2 : "transparent",
+          })}
+        >
+          <Icon name="SlidersHorizontal" size={15} color={colors.foregroundMuted} />
+          <View style={{ flex: 1 }}>
+            <Text style={{ color: colors.foreground, fontSize: theme.fontSize?.base ?? 14 }}>Advanced options</Text>
+            <Text style={muted}>{advanced ? "Choose a project to review context and files" : "Off · Messages and tool summaries only"}</Text>
+          </View>
+          <View style={{
+            width: 30, height: 18, borderRadius: 9, padding: 3,
+            alignItems: advanced ? "flex-end" : "flex-start",
+            backgroundColor: advanced ? colors.foreground : colors.border,
+          }}>
+            <View style={{ width: 12, height: 12, borderRadius: 6, backgroundColor: colors.surface0 }} />
+          </View>
+        </Pressable>
+      )}
       {showHints ? (
         <>
           <View style={divider} />
           <View style={{ flexDirection: "row", gap: 16, paddingHorizontal: 14, paddingVertical: 8 }}>
             {hint("↑↓", "Navigate")}
-            {hint("↵", advanced ? "Review" : "Connect")}
+            {hint("↵", review ? "Review" : "Connect")}
             {onCancel ? hint("Esc", "Close") : null}
           </View>
         </>

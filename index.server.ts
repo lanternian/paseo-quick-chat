@@ -12,6 +12,8 @@ import { preferences, type Preferences } from "./shared/preferences";
 import { folderSearch, shortPath } from "./server/folders";
 import { connectChat, connectDirect, findFolders, listProjects } from "./shared/rpc";
 
+import registerHistory from "./server/history/register";
+
 export default function contribute(server: PluginServerContext) {
   const store = new Store();
   const directory = defaultScratchDir();
@@ -145,6 +147,7 @@ export default function contribute(server: PluginServerContext) {
       agentId: r.agentId,
       ...target,
       archiveOriginal: input.archiveOriginal,
+      expectedReused: check.reused,
       prepare: async (dir) => {
         const result = await prepare(paseo, chats, store, r, { dir, version: input.version });
         const saved = result.copies.filter((f) => !f.conflict).map((f) => f.as);
@@ -153,8 +156,10 @@ export default function contribute(server: PluginServerContext) {
     });
   });
 
-  return () => {
+  const closeHistory = registerHistory(server, chats);
+  return async () => {
     stopSettings();
     folders.close();
+    await closeHistory();
   };
 }

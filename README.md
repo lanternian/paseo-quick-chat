@@ -13,9 +13,21 @@ Only one installation can own the quick-chat ID. When changing sources, save the
 
 ## Conversations
 
-- The conversation center lists only Quick Chat sessions, including the original shared folder and isolated sessions in custom locations. All shows unarchived quick chats. Select Archived for older archived chats. The host remembers sort order and pins.
+- The default **Chats** tab lists only Quick Chat sessions, including the original shared folder and isolated sessions in custom locations. All shows unarchived quick chats. Select Archived for older archived chats. The host remembers sort order and pins.
 - Select the overflow menu to pin, reorder, rename, archive, restore, browse files or connect a project. Rename uses the host Paseo CLI. Restoring an archived chat reloads its provider session.
 - Attention covers failed, waiting-for-input and ready-to-review chats. Live agent notifications trigger refreshes. Opening the list also reloads the host snapshot.
+
+In **Chats**, search by title, provider or message content. Matching messages show an excerpt. Counts reflect the query, including matches under Archived. Tab changes stay within the page so Back leaves the conversation center in one step.
+
+## Search across Paseo
+
+Switch to **Sessions** for a flat list of active and archived conversations, sorted by each conversation’s activity. The Command Center action **Search all conversations** opens Sessions directly. Filter sessions by provider, project, labels, time and archive state. Opening an archived conversation from either tab, including search results and linked chats, keeps it archived. Use Paseo’s unarchive button to resume it, or choose **Restore** from the Chats menu. Returning restores your tab, query, filters and scroll position.
+
+Both tabs match titles immediately and search messages after a 250 ms pause or on Enter. A single character works, including Chinese characters. For example, `uick` finds `Quick`. Space-separated terms must all occur in the same message or together in the conversation metadata, in any order. Matching ignores case. Include a slash or backslash to search directory paths. Use **Recent** to switch to **Relevance**, which favors matching titles and exact phrases. Clearing the search restores the normal list order.
+
+The host searches indexed transcripts and reads OpenCode user and assistant text from its local SQLite database in read-only mode. If messages are unavailable there, readable Paseo timelines supply additional results. A search covers up to 2,000 agents. The UI flags incomplete results. Use the separate Agents History plugin for regex and raw tool output searches.
+
+Searching messages in Chats or opening Sessions starts a local index of user and assistant text at `$PASEO_HOME/plugin-data/quick-chat-history/search.sqlite`. Treat this file as sensitive. It is separate from the standalone plugin's index. The integration adapts [Agents History](https://github.com/lanternian/paseo-agents-history/tree/adcfe95) under its [MIT license](HISTORY-LICENSE).
 
 ## Files and transfer
 

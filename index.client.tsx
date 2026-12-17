@@ -1,9 +1,10 @@
 import type { PluginClientContext } from "@getpaseo/plugin/client";
+import { AgentChat } from "@getpaseo/plugin/client/ui";
 import { QuickSidebar } from "./client/quick-sidebar";
 import { Hub, Launcher, makeFeed } from "./client/center";
 import { location } from "./shared/rpc";
 import { contributePills } from "./client/pills";
-import { CHATS_SCREEN, CONNECT_SCREEN, ConnectScreen, OPEN_AGENT_SCREEN, OpenAgentScreen } from "./client/screens";
+import { ARCHIVE_SCREEN, CHATS_SCREEN, CONNECT_SCREEN, ConnectScreen, OPEN_AGENT_SCREEN, OpenAgentScreen } from "./client/screens";
 import { SettingsScreen } from "./client/settings-screen";
 
 export default function contribute(client: PluginClientContext) {
@@ -12,7 +13,14 @@ export default function contribute(client: PluginClientContext) {
     client.addScreen({
       id: CHATS_SCREEN,
       title: "Quick chats",
-      Component: (props) => <Hub key={props.host.id} {...props} client={client} feed={feed} />,
+      Component: (props) => <Hub key={JSON.stringify([props.host.id, props.params.view])} {...props} client={client} feed={feed} />,
+    }),
+    client.addScreen({
+      id: ARCHIVE_SCREEN,
+      title: "Conversation",
+      Component: ({ host, params }) => params.agentId
+        ? <AgentChat key={params.agentId} agentId={params.agentId} hostId={host.id} />
+        : null,
     }),
     client.addScreen({
       id: "new",
@@ -40,11 +48,19 @@ export default function contribute(client: PluginClientContext) {
       title: "Connect chat to a project",
       Component: (props) => (
         <ConnectScreen
-          key={JSON.stringify([props.host.id, props.params.agentId, props.params.workspaceId, props.params.directory])}
+          key={JSON.stringify([props.host.id, props.params.agentId, props.params.workspaceId, props.params.directory, props.params.reconnect])}
           {...props}
           rpc={client.rpc}
         />
       ),
+    }),
+    client.addCommandCenterItem({
+      id: "search-history",
+      context: "global",
+      title: "Search all conversations",
+      icon: "History",
+      keywords: ["quick chat", "agents history", "archived", "projects", "workspaces", "transcript"],
+      onSelect: ({ openScreen }) => openScreen({ screenId: CHATS_SCREEN, params: { view: "sessions" } }),
     }),
     client.addCommandCenterItem({
       id: "new-chat",

@@ -3,8 +3,8 @@ import path from "node:path";
 import { createHash } from "node:crypto";
 import type { Listing, Request, Summary } from "../shared/rpc";
 import { TRANSCRIPT_ID } from "../shared/transfer";
-import type { PaseoApi, Chats } from "./chats";
-import { workspaceDir, listWorkspaces } from "./chats";
+import type { PaseoApi, Chats, ConnectionTarget } from "./chats";
+import { workspaceDir } from "./chats";
 import { readTimeline } from "./history";
 import type { AgentTimelineItem } from "./handoff";
 import { buildTranscript } from "./handoff";
@@ -175,11 +175,22 @@ export async function prepare(
 ): Promise<Summary> {
   if (r.options.files.some((f) => f.name === TRANSCRIPT_ID)) throw Error("Reserved file name");
   if (!!r.workspaceId === !!r.directory) throw Error("Choose one target");
-  const target = r.workspaceId
-    ? (await listWorkspaces(p)).find((w) => w.id === r.workspaceId && !w.internal && !w.archivingAt)
-    : undefined;
-  const directory = await projectDirectory(target ? workspaceDir(target) : r.directory || "", chats, store);
+  let target: ConnectionTarget;
+  let directory: string;
+  if (r.workspaceId) {
+    target = await chats.resolveTarget(p, r.agentId, { workspaceId: r.workspaceId });
+    directory = await projectDirectory(target.directory, chats, store);
+  } else {
+    directory = await projectDirectory(r.directory || "", chats, store);
+    target = await chats.resolveTarget(p, r.agentId, { directory });
+  }
   if (commit && path.relative(directory, commit.dir) !== "") throw Error("Project folder changed. Review again.");
+  const reuseTarget = await chats.reusableTarget(p, {
+    agentId: r.agentId,
+    directory: target.directory,
+    ...(target.projectId ? { projectId: target.projectId } : {}),
+  });
+  const reused = reuseTarget ? { agentId: reuseTarget.agentId, archived: reuseTarget.archived } : null;
   const data = await browse(p, r.agentId, chats, store);
   const { items, missing } = picked(await readTimeline(p, r.agentId), r.options);
   const full = buildTranscript(items, Number.MAX_SAFE_INTEGER);
@@ -209,8 +220,12 @@ export async function prepare(
     );
     copies.push({ ...f, conflict });
   }
+  const reuseIdentity = reuseTarget
+    ? [reuseTarget.agentId, reuseTarget.workspaceId, reuseTarget.archived]
+    : null;
+  const targetIdentity = [r.workspaceId ? target.projectId ?? null : null];
   const version = createHash("sha256")
-    .update(JSON.stringify([r, directory, stamps, copies, full]))
+    .update(JSON.stringify([r, directory, targetIdentity, stamps, copies, full, reuseIdentity]))
     .digest("hex");
   if (commit) {
     if (version !== commit.version) throw Error("Preview changed. Review again before connecting.");
@@ -233,5 +248,6 @@ export async function prepare(
     missing,
     truncated: text !== full,
     copies,
+    reused,
   };
 }

@@ -36,9 +36,44 @@ function chatRoots(directory: string, sessions: Iterable<string>) {
   return roots;
 }
 
+/**
+ * Paseo only lists active workspaces; archived workspaces (and workspaces of archived
+ * projects) are absent from the list. A non-empty workspace id that is missing from it
+ * therefore resolves to Paseo's workspace recovery page instead of the agent.
+ */
+function workspaceArchived(
+  workspaceId: string | null | undefined,
+  spaces: ReadonlyMap<string, object>
+): boolean {
+  if (!workspaceId) return false;
+  const space = spaces.get(workspaceId) as { archivedAt?: string | null; archivingAt?: string | null } | undefined;
+  return !space || Boolean(space.archivedAt) || Boolean(space.archivingAt);
+}
+
 export async function linkedChats(p: PaseoApi, id: string) {
-  const targets = await listAgents(p, { labels: { [CONNECTED_FROM_LABEL]: id } });
-  return targets.map((a) => ({ id: a.id, title: a.title?.trim() || "Untitled chat", archived: !!a.archivedAt }));
+  const [targets, spaces] = await Promise.all([
+    listAgents(p, { labels: { [CONNECTED_FROM_LABEL]: id } }),
+    listWorkspaces(p, true),
+  ]);
+  const active = new Map(spaces.map((w) => [w.id, w] as const));
+  const unknown = new Set<string>();
+  if (typeof p.workspaces?.ref === "function") {
+    await Promise.all(targets.map(async (agent) => {
+      if (!agent.workspaceId || active.has(agent.workspaceId)) return;
+      try {
+        const workspace = await p.workspaces.ref(agent.workspaceId).refresh();
+        if (workspace && !workspace.archivingAt) active.set(agent.workspaceId, workspace);
+      } catch {
+        unknown.add(agent.workspaceId);
+      }
+    }));
+  }
+  return targets.map((a) => ({
+    id: a.id,
+    title: a.title?.trim() || "Untitled chat",
+    archived: !!a.archivedAt,
+    workspaceArchived: workspaceArchived(a.workspaceId, active) && !unknown.has(a.workspaceId ?? ""),
+  }));
 }
 
 export async function snapshot(
@@ -49,13 +84,38 @@ export async function snapshot(
 ): Promise<Catalog> {
   await store.ready();
   const roots = chatRoots(chats.directory, [...Object.values(store.data.sessions), ...pending]);
-  const results = await Promise.all([...roots].map(async (cwd) => {
-    const [agents, spaces] = await Promise.all([listAgents(p, { cwd }), listWorkspaces(p, true, cwd)]);
-    return { agents, spaces };
-  }));
+  const [results, activeSpaces] = await Promise.all([
+    Promise.all([...roots].map(async (cwd) => {
+      const [agents, spaces] = await Promise.all([listAgents(p, { cwd }), listWorkspaces(p, true, cwd)]);
+      return { agents, spaces };
+    })),
+    // The host only lists active workspaces. Query without a cwd filter so an active workspace
+    // omitted by a filtered listing is not mistaken for an archived one.
+    listWorkspaces(p, true),
+  ]);
   // A custom root may overlap the default directory or an earlier root.
   const agents = new Map(results.flatMap((r) => r.agents.map((a) => [a.id, a] as const)));
   const spaces = new Map(results.flatMap((r) => r.spaces.map((w) => [w.id, w] as const)));
+  const active = new Map(activeSpaces.map((w) => [w.id, w] as const));
+  // A host may still have a usable workspace omitted from a filtered listing; ask the host
+  // about the specific id before treating it as archived/unavailable.
+  const unknown = new Set<string>();
+  if (typeof p.workspaces?.ref === "function") {
+    const missing = new Set(
+      [...agents.values()]
+        .map((agent) => agent.workspaceId)
+        .filter((id): id is string => Boolean(id) && !active.has(id!))
+    );
+    await Promise.all([...missing].map(async (id) => {
+      try {
+        const workspace = await p.workspaces.ref(id).refresh();
+        if (workspace && !workspace.archivingAt) active.set(id, workspace);
+      } catch {
+        // A transient host failure is not evidence that the workspace is archived.
+        unknown.add(id);
+      }
+    }));
+  }
   const occupied = new Set([...agents.values()].map((a) => a.workspaceId));
   const rows: Row[] = [];
   for (const a of agents.values()) {
@@ -66,6 +126,7 @@ export async function snapshot(
       title: a.title?.trim() || "Untitled chat",
       provider: a.provider,
       archived: !!a.archivedAt,
+      workspaceArchived: workspaceArchived(a.workspaceId, active) && !unknown.has(a.workspaceId ?? ""),
       status: status(a),
       updated: Date.parse(a.updatedAt) || 0,
       created: Date.parse(a.createdAt) || 0,

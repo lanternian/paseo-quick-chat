@@ -4,6 +4,8 @@ import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ProjectChoiceSchema } from "../shared/rpc";
 import { CONNECTED_FROM_LABEL, Chats, type PaseoApi } from "./chats";
+import { prepare } from "./files";
+import { Store } from "./state";
 
 interface FakeAgent {
   id: string;
@@ -327,7 +329,7 @@ describe("connecting a chat to a project", () => {
     expect(copy.prompt).toContain("my-app");
     expect(copy.title).toBe("What is a monad?");
     expect(fake.workspaces.find((w) => w.id === "ws-app")?.title).toBeUndefined();
-    expect(copy.labels).toEqual({ [CONNECTED_FROM_LABEL]: chat.agentId });
+    expect(copy.labels).toMatchObject({ [CONNECTED_FROM_LABEL]: chat.agentId });
     expect((copy.config as { systemPrompt?: string }).systemPrompt).toBeUndefined();
     expect(fake.agents.find((agent) => agent.id === chat.agentId)!.archivedAt).toBeTruthy();
   });
@@ -371,7 +373,7 @@ describe("connecting a chat to a project", () => {
     const workspace = fake.workspaces.find((w) => w.id === result.workspaceId)!;
     expect(workspace).toMatchObject({ projectId: "p-ws-existing", projectRootPath: directory, title: "What is a monad?" });
     expect(fake.created[0]?.workspaceId).toBe(result.workspaceId);
-    expect(fake.created[0]?.request.labels).toEqual({ [CONNECTED_FROM_LABEL]: chat.agentId });
+    expect(fake.created[0]?.request.labels).toMatchObject({ [CONNECTED_FROM_LABEL]: chat.agentId });
   });
 
   it("falls back to a generic workspace title when the chat has no title", async () => {
@@ -460,9 +462,278 @@ describe("connecting a chat to a project", () => {
     await expect(connect(chat.agentId, scratchWorkspace)).rejects.toThrow(/real project|isn.t open/);
   });
 
+  it("reuses the existing project chat on reconnect without preparing or sending again", async () => {
+    for (const archiveOriginal of [true, false]) {
+      const { fake, chats, chat } = await setup();
+      const first = await chats.connect(fake.paseo, { agentId: chat.agentId, workspaceId: "ws-app", archiveOriginal: false });
+      expect(first.reused).toBe(false);
+      const created = fake.created.length;
+      const workspaces = fake.workspaceCreates.length;
+      const prepareAgain = vi.fn(async () => "should not be used");
+      const second = await chats.connect(fake.paseo, {
+        agentId: chat.agentId,
+        workspaceId: "ws-app",
+        archiveOriginal,
+        prepare: prepareAgain,
+      });
+      expect(second).toEqual({ agentId: first.agentId, workspaceId: first.workspaceId, reused: true });
+      expect(prepareAgain).not.toHaveBeenCalled();
+      expect(fake.created).toHaveLength(created);
+      expect(fake.workspaceCreates).toHaveLength(workspaces);
+      expect(Boolean(fake.agents.find((agent) => agent.id === chat.agentId)!.archivedAt)).toBe(archiveOriginal);
+    }
+  });
+
+  it("reports in the preview when connecting would reuse an existing linked chat", async () => {
+    const app = await mkdtemp(path.join(tmpdir(), "quick-chat-app-"));
+    try {
+      const fake = fakePaseo({ workspaces: [project("ws-app", app)] });
+      const chats = new Chats(scratch, () => undefined);
+      const workspaceId = await chats.openWorkspace(fake.paseo);
+      fake.agents.push({ id: "chat-1", provider: "claude", model: "claude-default", cwd: scratch, workspaceId, status: "idle", pendingPermissions: [], title: "What is a monad?", labels: {}, updatedAt: new Date().toISOString() });
+      const store = new Store(path.join(scratch, "state.json"));
+      const request = {
+        agentId: "chat-1",
+        workspaceId: "ws-app",
+        options: { messages: true, tools: false, outputs: false, full: false, files: [], transcriptName: "chat.txt" },
+      };
+      expect((await prepare(fake.paseo, chats, store, request)).reused).toBeNull();
+      const copied = await chats.connect(fake.paseo, { agentId: "chat-1", workspaceId: "ws-app", archiveOriginal: false });
+      expect((await prepare(fake.paseo, chats, store, request)).reused).toEqual({
+        agentId: copied.agentId,
+        archived: false,
+      });
+    } finally {
+      await rm(app, { recursive: true, force: true });
+    }
+  });
+
   it("doesn't offer the scratch folder or archived workspaces as projects", async () => {
     const { fake, chats } = await setup();
     fake.workspaces.push(project("ws-old", "/old", { archivingAt: new Date().toISOString() }));
     expect((await chats.projects(fake.paseo)).map((entry) => entry.workspaceId)).toEqual(["ws-app"]);
+  });
+});
+
+describe("reuse identity and preview freshness", () => {
+  async function connectedFixture() {
+    const app = await mkdtemp(path.join(tmpdir(), "quick-chat-reuse-"));
+    const fake = fakePaseo({ workspaces: [project("ws-app", app, { title: "What is a monad?" })] });
+    const chats = new Chats(scratch, () => undefined);
+    const workspaceId = await chats.openWorkspace(fake.paseo);
+    fake.agents.push({
+      id: "chat-1", provider: "claude", model: "claude-default", cwd: scratch, workspaceId,
+      status: "idle", pendingPermissions: [], title: "What is a monad?", labels: {},
+      updatedAt: new Date().toISOString(),
+    });
+    const store = new Store(path.join(scratch, "state.json"));
+    const request = {
+      agentId: "chat-1",
+      workspaceId: "ws-app",
+      options: { messages: true, tools: false, outputs: false, full: false, files: [], transcriptName: "chat.txt" },
+    };
+    return { app, fake, chats, store, request };
+  }
+
+  it("does not treat a same-title shared workspace copy as the connection's reusable chat", async () => {
+    const { app, fake, chats, store, request } = await connectedFixture();
+    try {
+      const appDirectory = app;
+      fake.agents.push({
+        id: "old-copy", provider: "claude", model: "claude-default", cwd: appDirectory,
+        workspaceId: "ws-app", status: "idle", pendingPermissions: [], title: "What is a monad?",
+        labels: { [CONNECTED_FROM_LABEL]: "chat-1" }, updatedAt: new Date().toISOString(),
+      });
+      expect((await prepare(fake.paseo, chats, store, request)).reused).toBeNull();
+      const result = await chats.connect(fake.paseo, { agentId: "chat-1", workspaceId: "ws-app", archiveOriginal: false });
+      expect(result.reused).toBe(false);
+      expect(result.agentId).not.toBe("old-copy");
+      expect(fake.created).toHaveLength(1);
+    } finally {
+      await rm(app, { recursive: true, force: true });
+    }
+  });
+
+  it.each(["directory-first", "workspace-first"] as const)("reuses across directory and workspace targets (%s)", async (order) => {
+    const { app, fake, chats, store, request } = await connectedFixture();
+    try {
+      const directoryInput = { agentId: "chat-1", directory: app, archiveOriginal: false };
+      const workspaceInput = { agentId: "chat-1", workspaceId: "ws-app", archiveOriginal: false };
+      const first = await chats.connect(fake.paseo, order === "directory-first" ? directoryInput : workspaceInput);
+      expect(first.reused).toBe(false);
+      const otherRequest = order === "directory-first"
+        ? { ...request }
+        : { ...request, workspaceId: undefined, directory: app };
+      expect((await prepare(fake.paseo, chats, store, otherRequest)).reused).toEqual({
+        agentId: first.agentId, archived: false,
+      });
+      const created = fake.created.length;
+      const workspaceCreates = fake.workspaceCreates.length;
+      const prepareAgain = vi.fn(async () => "unused");
+      const second = await chats.connect(fake.paseo, {
+        ...(order === "directory-first" ? workspaceInput : directoryInput),
+        prepare: prepareAgain,
+      });
+      expect(second).toEqual({ agentId: first.agentId, workspaceId: first.workspaceId, reused: true });
+      expect(prepareAgain).not.toHaveBeenCalled();
+      expect(fake.created).toHaveLength(created);
+      expect(fake.workspaceCreates).toHaveLength(workspaceCreates);
+    } finally {
+      await rm(app, { recursive: true, force: true });
+    }
+  });
+
+  it.each(["deleted", "replaced"] as const)("rejects an old preview when the reusable copy is %s", async (change) => {
+    const { app, fake, chats, store, request } = await connectedFixture();
+    try {
+      const first = await chats.connect(fake.paseo, { agentId: "chat-1", workspaceId: "ws-app", archiveOriginal: false });
+      const preview = await prepare(fake.paseo, chats, store, request);
+      expect(preview.reused).toEqual({ agentId: first.agentId, archived: false });
+      const index = fake.agents.findIndex((agent) => agent.id === first.agentId);
+      const [copy] = fake.agents.splice(index, 1);
+      if (change === "replaced") fake.agents.push({ ...copy!, id: "replacement-copy" });
+      const created = fake.created.length;
+      await expect(
+        prepare(fake.paseo, chats, store, request, { dir: app, version: preview.version })
+      ).rejects.toThrow(/Preview changed/);
+      expect(fake.created).toHaveLength(created);
+      expect(fake.agents.find((agent) => agent.id === "chat-1")!.archivedAt).toBeFalsy();
+    } finally {
+      await rm(app, { recursive: true, force: true });
+    }
+  });
+
+  it.each(["deleted", "replaced"] as const)("rejects a reviewed commit when the previewed reuse is %s", async (change) => {
+    const { app, fake, chats, store, request } = await connectedFixture();
+    try {
+      const first = await chats.connect(fake.paseo, { agentId: "chat-1", workspaceId: "ws-app", archiveOriginal: false });
+      const preview = await prepare(fake.paseo, chats, store, request);
+      expect(preview.reused).toEqual({ agentId: first.agentId, archived: false });
+      const index = fake.agents.findIndex((agent) => agent.id === first.agentId);
+      const [copy] = fake.agents.splice(index, 1);
+      if (change === "replaced") fake.agents.push({ ...copy!, id: "replacement-copy" });
+      const created = fake.created.length;
+      const prepareAgain = vi.fn(async () => "unused");
+      await expect(chats.connect(fake.paseo, {
+        agentId: "chat-1", workspaceId: "ws-app", archiveOriginal: true,
+        expectedReused: preview.reused, prepare: prepareAgain,
+      })).rejects.toThrow(/changed|Refresh/i);
+      expect(prepareAgain).not.toHaveBeenCalled();
+      expect(fake.created).toHaveLength(created);
+      expect(fake.agents.find((agent) => agent.id === "chat-1")!.archivedAt).toBeFalsy();
+    } finally {
+      await rm(app, { recursive: true, force: true });
+    }
+  });
+
+  it("does not duplicate sends or archives for concurrent directory and workspace connects", async () => {
+    const { app, fake, chats } = await connectedFixture();
+    try {
+      const created = fake.created.length;
+      const results = await Promise.allSettled([
+        chats.connect(fake.paseo, { agentId: "chat-1", directory: app, archiveOriginal: true }),
+        chats.connect(fake.paseo, { agentId: "chat-1", workspaceId: "ws-app", archiveOriginal: true }),
+      ]);
+      expect(results.filter((result) => result.status === "fulfilled")).toHaveLength(1);
+      expect(results.filter((result) => result.status === "rejected")).toHaveLength(1);
+      expect(fake.created).toHaveLength(created + 1);
+      expect(fake.agents.filter((agent) => agent.labels[CONNECTED_FROM_LABEL] === "chat-1")).toHaveLength(1);
+    } finally {
+      await rm(app, { recursive: true, force: true });
+    }
+  });
+
+  it("rejects a lost target workspace before sending, copying or archiving", async () => {
+    const { app, fake, chats, store, request } = await connectedFixture();
+    try {
+      const preview = await prepare(fake.paseo, chats, store, request);
+      const created = fake.created.length;
+      fake.workspaces.splice(fake.workspaces.findIndex((workspace) => workspace.id === "ws-app"), 1);
+      await expect(
+        prepare(fake.paseo, chats, store, request, { dir: app, version: preview.version })
+      ).rejects.toThrow(/isn't open|Refresh/i);
+      await expect(chats.connect(fake.paseo, {
+        agentId: "chat-1", workspaceId: "ws-app", archiveOriginal: true, prepare: async () => "unused",
+      })).rejects.toThrow(/isn't open|Refresh/i);
+      expect(fake.created).toHaveLength(created);
+      expect(fake.agents.find((agent) => agent.id === "chat-1")!.archivedAt).toBeFalsy();
+    } finally {
+      await rm(app, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("legacy linked copies", () => {
+  it("requires explicit reconfirmation for a baseline-idempotent legacy copy and keeps it across restart", async () => {
+    const app = await mkdtemp(path.join(tmpdir(), "quick-chat-legacy-"));
+    try {
+      const fake = fakePaseo({ workspaces: [project("ws-app", app, { title: "What is a monad?" })] });
+      const chats = new Chats(scratch, () => undefined);
+      const workspaceId = await chats.openWorkspace(fake.paseo);
+      fake.agents.push({
+        id: "chat-1", provider: "claude", model: "claude-default", cwd: scratch, workspaceId,
+        status: "idle", pendingPermissions: [], title: "What is a monad?", labels: {},
+        updatedAt: new Date().toISOString(),
+      });
+      const normalized = process.platform === "win32"
+        ? path.resolve(app).replace(/[\\/]+$/, "").toLowerCase()
+        : path.resolve(app).replace(/[\\/]+$/, "");
+      const baselineKey = `quick-chat.connect.workspace.chat-1.p-ws-app.${normalized}`;
+      const legacyWorkspace = await fake.paseo.workspaces.create({
+        source: { kind: "directory", path: app, projectId: "p-ws-app" },
+        title: "What is a monad?",
+        idempotencyKey: baselineKey,
+      });
+      fake.agents.push({
+        id: "legacy-copy", provider: "claude", model: "claude-default", cwd: app,
+        workspaceId: legacyWorkspace.id, status: "idle", pendingPermissions: [],
+        title: "What is a monad?", labels: { [CONNECTED_FROM_LABEL]: "chat-1" },
+        updatedAt: new Date().toISOString(),
+      });
+      const store = new Store(path.join(scratch, "state.json"));
+      const request = {
+        agentId: "chat-1", workspaceId: "ws-app",
+        options: { messages: true, tools: false, outputs: false, full: false, files: [], transcriptName: "chat.txt" },
+      };
+      const created = fake.created.length;
+      const workspaceCreates = fake.workspaceCreates.length;
+
+      // First preview cannot reliably identify the unlabeled copy. Commit must not silently
+      // send, reuse or archive; it tells the user to refresh and confirm.
+      const firstPreview = await prepare(fake.paseo, chats, store, request);
+      expect(firstPreview.reused).toBeNull();
+      await expect(chats.connect(fake.paseo, {
+        agentId: "chat-1", workspaceId: "ws-app", archiveOriginal: true,
+        expectedReused: firstPreview.reused,
+      })).rejects.toThrow(/older linked project chat.*Refresh the preview/i);
+      expect(fake.created).toHaveLength(created);
+      expect(fake.workspaceCreates).toHaveLength(workspaceCreates);
+      expect(fake.agents.find((agent) => agent.id === "chat-1")!.archivedAt).toBeFalsy();
+
+      // Refresh now explicitly shows reuse; confirming reuses without sending or archiving here.
+      const secondPreview = await prepare(fake.paseo, chats, store, request);
+      expect(secondPreview.reused).toEqual({ agentId: "legacy-copy", archived: false });
+      const confirmed = await chats.connect(fake.paseo, {
+        agentId: "chat-1", workspaceId: "ws-app", archiveOriginal: false,
+        expectedReused: secondPreview.reused,
+      });
+      expect(confirmed).toEqual({ agentId: "legacy-copy", workspaceId: legacyWorkspace.id, reused: true });
+      expect(fake.created).toHaveLength(created);
+      expect(fake.workspaceCreates).toHaveLength(workspaceCreates);
+
+      // A new Chats instance simulates a daemon restart with the same host and scratch state.
+      const restarted = new Chats(scratch, () => undefined);
+      const restartedPreview = await prepare(fake.paseo, restarted, store, request);
+      expect(restartedPreview.reused).toEqual({ agentId: "legacy-copy", archived: false });
+      const restartedCommit = await restarted.connect(fake.paseo, {
+        agentId: "chat-1", workspaceId: "ws-app", archiveOriginal: false,
+        expectedReused: restartedPreview.reused,
+      });
+      expect(restartedCommit).toEqual({ agentId: "legacy-copy", workspaceId: legacyWorkspace.id, reused: true });
+      expect(fake.created).toHaveLength(created);
+      expect(fake.workspaceCreates).toHaveLength(workspaceCreates);
+    } finally {
+      await rm(app, { recursive: true, force: true });
+    }
   });
 });

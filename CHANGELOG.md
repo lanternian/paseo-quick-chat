@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.9.0 (2026-12-17)
+
+- Search Quick Chat messages in Chats or browse all Paseo conversations in Sessions. Both tabs share a responsive layout and preserve search and scroll position on return.
+- Preview archived chats without restoring them. Use the native unarchive action to resume a conversation.
+- Review the destination and archive setting before reconnecting. Improve handling of existing linked chats, full paths and input method confirmation.
+- Message search uses a local index. See the README for its location and privacy considerations.
+
 ## 0.8.4 (2026-12-17)
 
 - Retry the connection inside the workspace it created, so a linked copy left in a project's shared workspace by an older version no longer blocks creating the separate workspace.

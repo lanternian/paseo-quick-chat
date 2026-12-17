@@ -40,8 +40,13 @@ export function isNoise(name: string): boolean {
 /** Shows paths under the home folder as `~/…`, as Paseo does. */
 export function shortPath(path: string, home = homedir()): string {
   const sep = path.includes("\\") ? "\\" : "/";
-  if (path.toLowerCase() === home.toLowerCase()) return "~";
-  return path.toLowerCase().startsWith((home + sep).toLowerCase()) ? `~${sep}${path.slice(home.length + 1)}` : path;
+  const windowsStyle = isWindowsPath(path) || isWindowsPath(home);
+  if (windowsStyle) {
+    if (path.toLowerCase() === home.toLowerCase()) return "~";
+    return path.toLowerCase().startsWith((home + sep).toLowerCase()) ? `~${sep}${path.slice(home.length + 1)}` : path;
+  }
+  if (path === home) return "~";
+  return path.startsWith(home + sep) ? `~${sep}${path.slice(home.length + 1)}` : path;
 }
 
 /** Where to look: the home folder, then other drives (Windows) or mounted volumes. */
@@ -62,7 +67,12 @@ export async function searchRoots(platform = process.platform, home = homedir())
 }
 
 /** Every folder under `roots`, breadth first, down to MAX_DEPTH, not inside git repositories. */
-export async function listFolders(roots: string[], maxDepth = MAX_DEPTH, max = MAX_FOLDERS): Promise<string[]> {
+export async function listFolders(
+  roots: string[],
+  maxDepth = MAX_DEPTH,
+  max = MAX_FOLDERS,
+  caseInsensitive = process.platform === "win32",
+): Promise<string[]> {
   const found: string[] = [];
   const seen = new Set<string>();
   let level = roots.map((root) => root);
@@ -81,7 +91,7 @@ export async function listFolders(roots: string[], maxDepth = MAX_DEPTH, max = M
         for (const entry of entries) {
           if (!entry.isDirectory() || isNoise(entry.name)) continue;
           const path = join(dir, entry.name);
-          const key = path.toLowerCase();
+          const key = caseInsensitive || isWindowsPath(path) ? path.toLowerCase() : path;
           if (seen.has(key)) continue;
           seen.add(key);
           found.push(path);
@@ -101,15 +111,60 @@ const depthOf = (path: string) => path.split(/[\\/]/).filter(Boolean).length;
 // Build output repeats project names ("target\debug\build\notes-app-1a2b…"); it goes last.
 const BUILD = /[\\/](target|cargo-target|build|dist|out|bin|obj|debug|release|\.?cache)([\\/]|$)/i;
 
+const isWindowsPath = (value: string) => {
+  const trimmed = value.trim();
+  return (
+    /^[a-zA-Z]:[\\/]/.test(trimmed) ||
+    /^(?:\\\\|\/\/)[^\\/]+[\\/][^\\/]+/.test(trimmed) ||
+    /^~\\/.test(trimmed)
+  );
+};
+
+const normalizePathWithMode = (value: string, windowsStyle: boolean) => {
+  const trimmed = value.trim();
+  if (!trimmed) return "";
+  if (windowsStyle) {
+    const isUnc = /^(\\\\|\/\/)/.test(trimmed);
+    const normalized = isUnc
+      ? `//${trimmed.replace(/^(\\\\|\/\/)+/, "").replaceAll("\\", "/").replace(/\/+/g, "/")}`
+      : trimmed.replaceAll("\\", "/").replace(/\/+/g, "/");
+    const stripped =
+      normalized.length > 1 && !/^(?:~\/|[a-zA-Z]:\/)$/.test(normalized)
+        ? normalized.replace(/\/+$/, "")
+        : normalized;
+    return stripped.toLowerCase();
+  }
+  const normalized = trimmed.replace(/\/+/g, "/");
+  return normalized.length > 1 && normalized !== "~/" ? normalized.replace(/\/+$/, "") : normalized;
+};
+
+const sameExactPath = (a: string, b: string) => {
+  const windowsStyle = isWindowsPath(a) || isWindowsPath(b);
+  const left = normalizePathWithMode(a, windowsStyle);
+  const right = normalizePathWithMode(b, windowsStyle);
+  return left.length > 0 && left === right;
+};
+
 /**
- * Folders whose name contains the search come first: exact names, then names starting with it,
- * then the rest, shallower before deeper. Then folders with the search elsewhere in their path.
+ * Folders whose path matches an explicit path query come first (case-insensitive for Windows
+ * drive/UNC paths, case-sensitive for POSIX paths). Otherwise folders whose name contains the
+ * search come first: exact names, then names starting with it, then the rest, shallower before
+ * deeper. Then folders with the search elsewhere in their path.
  */
 export function rank(directories: string[], query: string): string[] {
   const needle = squash(query);
   if (!needle) return [];
+  const trimmedQuery = query.trim();
+  const isPathQuery =
+    /^[a-zA-Z]:[\\/]/.test(trimmedQuery) ||
+    /^(?:\\\\|\/\/)[^\\/]+[\\/][^\\/]+/.test(trimmedQuery) ||
+    trimmedQuery.startsWith("/");
   const scored: { path: string; score: number }[] = [];
   for (const path of directories) {
+    if (isPathQuery && sameExactPath(path, trimmedQuery)) {
+      scored.push({ path, score: -1 });
+      continue;
+    }
     const name = squash(baseName(path));
     const score = name === needle ? 0 : name.startsWith(needle) ? 1 : name.includes(needle) ? 2 : squash(path).includes(needle) ? 3 : -1;
     if (score >= 0) scored.push({ path, score: score + (BUILD.test(path) ? 4 : 0) });

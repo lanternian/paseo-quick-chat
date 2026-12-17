@@ -1,8 +1,14 @@
 import { useAgent, useSettings, type PluginClientContext } from "@getpaseo/plugin/client";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { preferences } from "../shared/preferences";
 import { preview, connectChat, files, type ChatTarget, type Listing, type Request, type Summary } from "../shared/rpc";
 import { TransferView, type TransferContentOptions } from "./design";
+import {
+  RECONNECT_CONFIRM_DELAY_MS,
+  canConfirmReconnect,
+  createOnceGate,
+  resolveArchiveAfterConnect,
+} from "./reconnect";
 import { describe, type Theme } from "./ui";
 
 export function Transfer({
@@ -10,6 +16,7 @@ export function Transfer({
   rpc,
   agentId,
   target,
+  reconnect = false,
   back,
   done,
 }: {
@@ -17,6 +24,7 @@ export function Transfer({
   rpc: PluginClientContext["rpc"];
   agentId: string;
   target: ChatTarget;
+  reconnect?: boolean;
   back: () => void;
   done: (id: string) => void;
 }) {
@@ -35,8 +43,14 @@ export function Transfer({
   const [result, setResult] = useState<{ key: string; data: Summary }>();
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
+  const [armed, setArmed] = useState(!reconnect);
   const [refresh, reload] = useState(0);
-  const archiveOriginal = archive ?? (prefs.status === "ready" ? prefs.values.archiveAfterConnect : true);
+  const submitGate = useRef(createOnceGate());
+  const targetKey = "workspaceId" in target ? "workspace:" + target.workspaceId : "directory:" + target.directory;
+  const archiveOriginal = resolveArchiveAfterConnect(
+    archive,
+    prefs.status === "ready" ? prefs.values.archiveAfterConnect : true
+  );
   const data: Request = {
     agentId,
     ...target,
@@ -50,6 +64,15 @@ export function Transfer({
     },
   };
   const key = JSON.stringify(data);
+  useEffect(() => {
+    if (!reconnect) {
+      setArmed(true);
+      return;
+    }
+    setArmed(false);
+    const timer = setTimeout(() => setArmed(true), RECONNECT_CONFIRM_DELAY_MS);
+    return () => clearTimeout(timer);
+  }, [reconnect, targetKey]);
   useEffect(() => {
     let live = true;
     rpc(files, { id: agentId }).then(
@@ -84,13 +107,26 @@ export function Transfer({
   }, [key, rpc, refresh]);
   const current = result?.key === key ? result.data : null;
   const connect = async () => {
-    if (!current || !listing || busy || error || prefs.status !== "ready") return;
+    if (!current || !listing || prefs.status !== "ready" || error) return;
+    if (
+      !canConfirmReconnect({
+        reconnect,
+        ready: true,
+        armed,
+        submitting: submitGate.current.taken,
+        archivedTarget: !!current.reused?.archived,
+      })
+    )
+      return;
+    if (!submitGate.current.take()) return;
+    const version = current.version;
     setBusy(true);
     try {
-      const a = await rpc(connectChat, { ...data, archiveOriginal, version: current.version });
+      const a = await rpc(connectChat, { ...data, archiveOriginal, version });
       done(a.agentId);
     } catch (e) {
       setError(describe(e));
+      submitGate.current.reset();
       setBusy(false);
     }
   };
@@ -98,13 +134,15 @@ export function Transfer({
     setSelected((old) => (on ? [...new Set([...old, id])] : old.filter((x) => x !== id)));
   return (
     <TransferView
-      ready={!!current && !!listing && !error && prefs.status === "ready"}
+      ready={!!current && !!listing && !error && prefs.status === "ready" && armed}
       errorMessage={error}
       onRetry={() => {
         setResult(undefined);
         reload((n) => n + 1);
       }}
       theme={theme}
+      reconnect={reconnect}
+      reused={current?.reused ?? null}
       conversationTitle={title?.trim() || "Quick chat"}
       targetFolderPath={
         result?.data.directory ?? ("directory" in target ? target.directory : "Loading project…")

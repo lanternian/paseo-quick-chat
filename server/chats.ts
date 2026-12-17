@@ -1,4 +1,5 @@
-import { mkdir } from "node:fs/promises";
+import { createHash, randomUUID } from "node:crypto";
+import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import path from "node:path";
 import type { PluginHandlerContext } from "@getpaseo/plugin/server";
@@ -12,6 +13,8 @@ type Workspace = Awaited<ReturnType<PaseoApi["workspaces"]["list"]>>["entries"][
 
 /** On the agent a chat was carried over into: the chat it came from. */
 export const CONNECTED_FROM_LABEL = "quick-chat.connected-from";
+/** On the agent a chat was carried over into: the exact connection target it belongs to. */
+export const CONNECTED_TARGET_LABEL = "quick-chat.connect-target";
 
 const WORKSPACE_TITLE = "Quick chats";
 import { readTimeline } from "./history";
@@ -61,15 +64,41 @@ export function isBusy(agent: Agent): boolean {
 type ConnectionInput = ChatTarget & {
   agentId: string;
   archiveOriginal: boolean;
+  /** The reuse state the preview saw; a reviewed commit refuses if it has changed. */
+  expectedReused?: ReusableConnection | null;
   prepare?: (dir: string) => Promise<string>;
 };
-type Connection = { agentId: string; workspaceId: string };
+type Connection = { agentId: string; workspaceId: string; reused: boolean };
+export type ReusableConnection = { agentId: string; archived: boolean };
+export type ReusableTarget = ReusableConnection & { workspaceId: string };
+export interface ConnectionTarget {
+  directory: string;
+  projectId?: string;
+  /** The workspace.create idempotency key for this chat and canonical target. */
+  key: string;
+  /** Stable identity stored on the created copy so preview and commit find the same target. */
+  token: string;
+}
+
+function targetIdentity(agentId: string, directory: string, projectId?: string): ConnectionTarget {
+  const key = `quick-chat.connect.workspace.${agentId}.${projectId ?? "directory"}.${norm(directory)}`;
+  return {
+    directory,
+    projectId,
+    key,
+    token: createHash("sha256").update(key).digest("hex"),
+  };
+}
 
 export class Chats {
   /** Serialises workspace setup, so two chats started at once don't register the folder twice. */
   private workspace: Promise<string> | null = null;
   /** Connects in flight, keyed by chat, so a double click doesn't start two copies. */
   private connecting = new Map<string, { key: string; task: Promise<Connection> }>();
+  /** Legacy copies found in their connection workspace, adopted without rewriting their labels. */
+  private adopted = new Map<string, string>();
+  private adoptedLoaded = false;
+  private adoptedWrite: Promise<void> = Promise.resolve();
 
   constructor(
     private readonly scratchDir = defaultScratchDir(),
@@ -146,6 +175,104 @@ export class Chats {
     return choices.sort((a, b) => a.label.localeCompare(b.label));
   }
 
+  /**
+   * Resolves a directory or open workspace target to the same canonical identity used by
+   * workspace.create's idempotency key. Directory and project entries for one directory share
+   * the identity once the project exists.
+   */
+  async resolveTarget(paseo: PaseoApi, agentId: string, input: ChatTarget): Promise<ConnectionTarget> {
+    if ("workspaceId" in input) {
+      const workspaces = await listWorkspaces(paseo);
+      const workspace = workspaces.find((entry) => entry.id === input.workspaceId);
+      if (!workspace || workspace.archivingAt || workspace.internal || workspace.background)
+        throw new UserError("That project isn't open any more. Refresh the preview.");
+      return targetIdentity(agentId, workspaceDir(workspace), workspace.projectId);
+    }
+    const workspaces = await listWorkspaces(paseo, true);
+    const fromWorkspaces = workspaces.find(
+      (workspace) => !workspace.archivingAt && samePath(workspaceDir(workspace), input.directory)
+    );
+    const projects = typeof paseo.projects?.list === "function" ? (await paseo.projects.list()).projects : [];
+    const project = fromWorkspaces ??
+      projects.find((entry) => samePath(entry.projectRootPath, input.directory));
+    return targetIdentity(agentId, input.directory, project?.projectId);
+  }
+
+  private adoptedKey(agentId: string, token: string) {
+    return `${agentId}\n${token}`;
+  }
+
+  private adoptedFile() {
+    return path.join(this.scratchDir, ".quick-chat-legacy-connections.json");
+  }
+
+  private async loadAdopted(): Promise<Map<string, string>> {
+    if (this.adoptedLoaded) return this.adopted;
+    this.adoptedLoaded = true;
+    try {
+      const parsed = JSON.parse(await readFile(this.adoptedFile(), "utf8")) as unknown;
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+        for (const [key, value] of Object.entries(parsed)) {
+          if (typeof value === "string") this.adopted.set(key, value);
+        }
+      }
+    } catch {
+      // No persisted adoptions yet (or unreadable): start with none.
+    }
+    return this.adopted;
+  }
+
+  private rememberAdopted(agentId: string, token: string, workspaceId: string): Promise<void> {
+    const adopted = this.adopted;
+    adopted.set(this.adoptedKey(agentId, token), workspaceId);
+    this.adoptedWrite = this.adoptedWrite.then(async () => {
+      await mkdir(this.scratchDir, { recursive: true });
+      const file = this.adoptedFile();
+      const temp = `${file}.${randomUUID()}`;
+      await writeFile(temp, JSON.stringify(Object.fromEntries(adopted)), { flag: "wx", mode: 0o600 });
+      await rename(temp, file);
+    }).catch((error) => {
+      this.log(`Could not persist legacy connection adoption: ${error instanceof Error ? error.message : String(error)}`);
+    });
+    return this.adoptedWrite;
+  }
+
+  /** The linked copy for this chat and target identity, ignoring copies in shared workspaces. */
+  async reusableTarget(
+    paseo: PaseoApi,
+    input: { agentId: string; directory: string; projectId?: string }
+  ): Promise<ReusableTarget | null> {
+    const target = targetIdentity(input.agentId, input.directory, input.projectId);
+    const [linked, workspaces, adopted] = await Promise.all([
+      listAgents(paseo, { labels: { [CONNECTED_FROM_LABEL]: input.agentId } }),
+      listWorkspaces(paseo, true),
+      this.loadAdopted(),
+    ]);
+    if (linked.length === 0) return null;
+    const active = new Map(workspaces.map((workspace) => [workspace.id, workspace] as const));
+    const existing = linked.find((agent) => {
+      if (!agent.workspaceId) return false;
+      const label = agent.labels?.[CONNECTED_TARGET_LABEL];
+      const adoptedWorkspace = adopted.get(this.adoptedKey(agent.id, target.token));
+      if (label !== target.token && adoptedWorkspace !== agent.workspaceId) return false;
+      const workspace = active.get(agent.workspaceId);
+      if (!workspace || workspace.archivingAt) return false;
+      return samePath(workspaceDir(workspace), target.directory) &&
+        (!target.projectId || workspace.projectId === target.projectId);
+    });
+    return existing
+      ? { agentId: existing.id, archived: !!existing.archivedAt, workspaceId: existing.workspaceId! }
+      : null;
+  }
+
+  async reusable(
+    paseo: PaseoApi,
+    input: { agentId: string; directory: string; projectId?: string }
+  ): Promise<ReusableConnection | null> {
+    const existing = await this.reusableTarget(paseo, input);
+    return existing ? { agentId: existing.agentId, archived: existing.archived } : null;
+  }
+
   connect(paseo: PaseoApi, input: ConnectionInput): Promise<Connection> {
     const target = "workspaceId" in input ? "workspace:" + input.workspaceId : "directory:" + norm(input.directory);
     const key = JSON.stringify([target, input.archiveOriginal, !!input.prepare]);
@@ -187,21 +314,38 @@ export class Chats {
     if (chat.pendingPermissions.length > 0) {
       throw new UserError("Waiting for you to allow or deny something. Answer it first.");
     }
-
     if ("directory" in input && this.isChat(input.directory)) throw new UserError("Pick a real project.");
-    const workspaces = await listWorkspaces(paseo);
-    let directory: string;
-    let projectId: string | undefined;
-    if ("workspaceId" in input) {
-      const target = workspaces.find((entry) => entry.id === input.workspaceId);
-      if (!target || target.archivingAt || target.internal || target.background)
-        throw new UserError("That project isn't open any more.");
-      directory = workspaceDir(target);
-      projectId = target.projectId;
-    } else {
-      directory = input.directory;
-    }
+
+    const target = await this.resolveTarget(paseo, chat.id, input);
+    const { directory } = target;
     if (this.isChat(directory)) throw new UserError("Pick a real project.");
+
+    const reuseInput = {
+      agentId: chat.id,
+      directory: target.directory,
+      ...(target.projectId ? { projectId: target.projectId } : {}),
+    };
+    const matchesPreview = (current: ReusableTarget | null) => {
+      if (input.expectedReused === undefined) return true;
+      if (input.expectedReused === null) return current === null;
+      return current !== null &&
+        current.agentId === input.expectedReused.agentId &&
+        current.archived === input.expectedReused.archived;
+    };
+    const refreshRequired = () => new Error("Connection changed. Refresh the preview.");
+    const checkPreview = async () => {
+      if (!matchesPreview(await this.reusableTarget(paseo, reuseInput))) throw refreshRequired();
+    };
+    await checkPreview();
+
+    const existing = await this.reusableTarget(paseo, reuseInput);
+    if (existing) {
+      if (existing.archived) throw Error("Already connected. Restore the linked chat first.");
+      // Re-check inside the serialized connect before archiving the original.
+      await checkPreview();
+      await this.finish(paseo, chat, existing.agentId, input.archiveOriginal);
+      return { agentId: existing.agentId, workspaceId: existing.workspaceId, reused: true };
+    }
 
     const model = chat.model ?? chat.runtimeInfo?.model ?? (await defaultModel(paseo, chat.provider));
     if (!model) throw new UserError(`No ${providerLabel(chat.provider)} model found.`);
@@ -211,27 +355,59 @@ export class Chats {
     // the project and lets the sidebar show the chat title instead. The idempotency key makes a
     // retry after a timeout or a daemon restart return the same workspace.
     const workspace = await paseo.workspaces.create({
-      source: { kind: "directory", path: directory, ...(projectId ? { projectId } : {}) },
+      source: { kind: "directory", path: directory, ...(target.projectId ? { projectId: target.projectId } : {}) },
       title,
-      idempotencyKey: `quick-chat.connect.workspace.${chat.id}.${projectId ?? "directory"}.${norm(directory)}`,
+      idempotencyKey: target.key,
     });
+    const descriptor = await paseo.workspaces.ref(workspace.id).refresh().catch(() => null);
+    if (!descriptor || descriptor.archivingAt)
+      throw new UserError("That project isn't open any more. Refresh the preview.");
+    const actualDirectory = workspaceDir(descriptor);
+    if (!samePath(actualDirectory, directory)) throw new Error("Project folder changed. Refresh the preview.");
+    if (target.projectId && descriptor.projectId !== target.projectId)
+      throw new Error("Project changed. Refresh the preview.");
+    const createdTarget = targetIdentity(chat.id, actualDirectory, descriptor.projectId ?? target.projectId);
 
     // A retry finds the copy started in this connection's workspace. Copies in a project's
     // shared workspace were made by older versions, which reused that workspace instead.
-    const existing = (await listAgents(paseo, { labels: { [CONNECTED_FROM_LABEL]: chat.id } })).find(
+    const inWorkspace = (await listAgents(paseo, { labels: { [CONNECTED_FROM_LABEL]: chat.id } })).find(
       (agent) => agent.workspaceId === workspace.id
     );
-    if (existing) {
-      if (existing.archivedAt) throw Error("Already connected. Restore the linked chat first.");
-      await this.finish(paseo, chat, existing.id, input.archiveOriginal);
-      return { agentId: existing.id, workspaceId: workspace.id };
+    if (inWorkspace) {
+      const legacy = !inWorkspace.labels?.[CONNECTED_TARGET_LABEL];
+      if (input.expectedReused === null && legacy) {
+        // Preview could not reliably identify this pre-label copy without guessing by name.
+        // Record it for the next preview and require the user to confirm the reuse instead of
+        // silently sending, reusing or archiving.
+        await this.rememberAdopted(inWorkspace.id, createdTarget.token, workspace.id);
+        throw Error(
+          "An older linked project chat was found for this target. Refresh the preview to confirm reusing it."
+        );
+      }
+      if (input.expectedReused === null && !legacy) throw refreshRequired();
+      if (inWorkspace.archivedAt) throw Error("Already connected. Restore the linked chat first.");
+      await checkPreview();
+      if (legacy) await this.rememberAdopted(inWorkspace.id, createdTarget.token, workspace.id);
+      await this.finish(paseo, chat, inWorkspace.id, input.archiveOriginal);
+      return { agentId: inWorkspace.id, workspaceId: workspace.id, reused: true };
     }
+
+    // Re-check the preview and the target inside the serialized section before preparing files
+    // or sending the initial prompt. Any state change requires a fresh preview.
+    await checkPreview();
+    const live = await paseo.workspaces.ref(workspace.id).refresh().catch(() => null);
+    if (!live || live.archivingAt) throw new UserError("That project isn't open any more. Refresh the preview.");
 
     // The chat's mode is left behind on purpose: a project gets the provider's default (and so its
     // usual permission prompts), not whatever was fine in a scratch folder.
     const transcript = input.prepare
       ? await input.prepare(directory)
       : buildTranscript(await readTimeline(paseo, chat.id));
+    await checkPreview();
+    const appeared = (await listAgents(paseo, { labels: { [CONNECTED_FROM_LABEL]: chat.id } })).find(
+      (agent) => agent.workspaceId === workspace.id
+    );
+    if (appeared) throw refreshRequired();
     const copy = await paseo.workspaces.ref(workspace.id).agents.create({
       config: {
         provider: `${chat.provider}/${model}`,
@@ -240,10 +416,10 @@ export class Chats {
       title,
       prompt: connectPrompt(transcript, directory, !!input.prepare),
       idempotencyKey: `quick-chat.connect.${chat.id}.${workspace.id}`,
-      labels: { [CONNECTED_FROM_LABEL]: chat.id },
+      labels: { [CONNECTED_FROM_LABEL]: chat.id, [CONNECTED_TARGET_LABEL]: createdTarget.token },
     });
     await this.finish(paseo, chat, copy.id, input.archiveOriginal);
-    return { agentId: copy.id, workspaceId: workspace.id };
+    return { agentId: copy.id, workspaceId: workspace.id, reused: false };
   }
 
   /** Best effort: the copy exists by now, and that's what the user asked for. */
