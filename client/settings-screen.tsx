@@ -1,4 +1,3 @@
-import { TextInput } from "@getpaseo/plugin/client/ui";
 import { useSettings, type PluginSurfaceProps } from "@getpaseo/plugin/client";
 import { SettingsAction, SettingsCard, SettingsSection, SettingsSwitch } from "@getpaseo/plugin/client/ui";
 import { Text, View } from "react-native";
@@ -26,17 +25,6 @@ export function SettingsScreen({ theme }: PluginSurfaceProps) {
   return (
     <SettingsSection title="Quick Chat">
       <SettingsCard>
-        <Text style={text.muted}>New chat folder on host · blank uses the default</Text>
-        <TextInput
-          key={values.scratchRoot}
-          defaultValue={values.scratchRoot}
-          style={{ color: theme.colors.foreground, padding: 12 }}
-          placeholder="Default folder"
-          onEndEditing={(e) => {
-            const scratchRoot = (e.nativeEvent.text ?? values.scratchRoot).trim();
-            if (scratchRoot !== values.scratchRoot) save({ scratchRoot });
-          }}
-        />
         <SettingsSwitch
           label="Show pinned chats first"
           value={values.pinsFirst}

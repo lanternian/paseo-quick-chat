@@ -5,13 +5,15 @@ import { tmpdir } from "node:os";
 import { Store } from "./state";
 import { Chats, CONNECTED_FROM_LABEL, type PaseoApi, type Agent } from "./chats";
 import { prepare, clean, safeName, browse, projectDirectory } from "./files";
-import { status, snapshot, linkedChats } from "./catalog";
+import { status } from "../shared/status";
+import { snapshot, linkedChats } from "./catalog";
 import { directInput, type Request } from "../shared/rpc";
 import { readTimeline } from "./history";
 
 let base: string, dir: string, project: string, store: Store, chats: Chats, p: PaseoApi, r: Request;
 beforeEach(async () => {
   base = await mkdtemp(path.join(tmpdir(), "qc-fixture-"));
+  vi.stubEnv("PASEO_HOME", base);
   store = new Store(path.join(base, "state.json"));
   project = path.join(base, "target");
   await mkdir(project);
@@ -37,8 +39,7 @@ beforeEach(async () => {
       }),
     },
   } as unknown as PaseoApi;
-  await store.registerSession("w1", await store.allocateDirectory(base));
-  dir = store.data.sessions.w1!;
+  dir = await legacySession("w1");
   chats = new Chats(
     path.join(base, "old"),
     () => {},
@@ -54,27 +55,19 @@ afterEach(async () => {
   vi.unstubAllEnvs();
   await rm(base, { recursive: true, force: true });
 });
-it("creates sessions inside the original Quick Chat folder unless overridden", async () => {
-  vi.stubEnv("PASEO_HOME", base);
-  await store.registerSession("w2", await store.allocateDirectory(""));
-  expect(path.dirname(path.dirname(store.data.sessions.w2!))).toBe(path.join(base, "quick-chat"));
-  await store.registerSession("w3", await store.allocateDirectory(project));
-  expect(path.dirname(path.dirname(store.data.sessions.w3!))).toBe(project);
-  expect(store.data.sessions.w1).toBe(dir);
-});
-it("isolates concurrent conversations and persists pins", async () => {
-  await Promise.all([
-    store.allocateDirectory(base).then((dir) => store.registerSession("w2", dir)),
-    store.allocateDirectory(base).then((dir) => store.registerSession("w3", dir)),
-    store.edit((s) => {
-      s.pins.push("a");
-    }),
-  ]);
+async function legacySession(id: string) {
+  const dir = path.join(base, "2026-12-16", id);
+  await Promise.all(["work", "outputs"].map(name => mkdir(path.join(dir, name), { recursive: true })));
+  await store.edit(s => { s.sessions[id] = dir; });
+  return dir;
+}
+
+it("retains old session paths while updating pins", async () => {
+  await store.edit(s => { s.pins.push("a"); });
   const again = new Store(path.join(base, "state.json"));
   await again.ready();
-  expect(new Set(Object.values(again.data.sessions)).size).toBe(3);
+  expect(again.owns(dir)).toBe(true);
   expect((await snapshot(p, again, chats)).pins).toEqual(["a"]);
-  expect(await readdir(dir)).toEqual(["outputs", "work"]);
 });
 it("retains the beginning and tail while exporting all selected messages", async () => {
   expect(await readTimeline(p, "a")).toHaveLength(600);
@@ -123,7 +116,7 @@ it("keeps attention separate for each agent", () => {
 it("limits catalog queries to chat roots and excludes project rows and pins", async () => {
   const legacy = path.join(base, "old");
   const other = path.join(base, "old-backup");
-  await store.registerSession("w2", await store.allocateDirectory(base));
+  await legacySession("w2");
   await store.edit((state) => { state.pins = ["project", "archived", "managed"]; });
   const agents = [
     { id: "archived", cwd: legacy, archivedAt: "2026-12-01", workspaceId: "gone" },

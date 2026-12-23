@@ -191,7 +191,6 @@ export function HistoryScreen({ theme, host, layout, frame: sharedFrame, onOpen,
   const projectOptions = useMemo<DropdownOption[]>(
     () =>
       allProjectGroups
-        .filter((group) => group.status !== "Unassigned")
         .map((group) => ({
           id: group.key,
           label: group.status === "Removed" ? `${group.title} (removed)` : group.title,

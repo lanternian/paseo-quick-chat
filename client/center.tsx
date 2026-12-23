@@ -1,9 +1,8 @@
-import { useProjects, useSettings, type PluginClientContext, type PluginScreenProps } from "@getpaseo/plugin/client";
+import { useSettings, type PluginClientContext, type PluginScreenProps } from "@getpaseo/plugin/client";
 import { copyText, useToast } from "@getpaseo/plugin/client/ui";
 import { useEffect, useState, useRef, useCallback } from "react";
 import { Text, View } from "react-native";
 import {
-  chatProject,
   listChats,
   listLinkedChats,
   order,
@@ -17,8 +16,10 @@ import {
   type Row,
   type Listing,
 } from "../shared/rpc";
+import { openNewChat } from "./new-chat";
+import { status } from "../shared/status";
 import { preferences } from "../shared/preferences";
-import { clearReturnState, conversationNavigation, openConversationTarget, returnState } from "./conversation-navigation";
+import { clearReturnState, conversationNavigation, openConversationTarget, returnState, trackReturnState } from "./conversation-navigation";
 import { createLinkedChatLookups, linkedChatsPanel, type LinkedChatLookups, type LinkedChatStatus } from "./linked-chat-lookups";
 import { SearchOrder } from "./search-order";
 import { useHistorySearch, isSearchable } from "./history/use-search";
@@ -35,6 +36,23 @@ import { ARCHIVE_SCREEN, CONNECT_SCREEN } from "./screens";
 type Client = PluginClientContext;
 type Props = PluginScreenProps & { client: Client };
 type Listener = (data: Catalog) => void;
+// The app connection advertises projectless support even on hosts where
+// plugin IPC only sees the persisted state of these conversations.
+async function liveStatuses(client: Client) {
+  const result = new Map<string, Row["status"]>();
+  let cursor: string | undefined;
+  for (;;) {
+    const page = await client.paseo.agents.list({
+      filter: { includeBackground: true },
+      page: { limit: 200, cursor },
+    });
+    for (const { agent } of page.entries) result.set(agent.id, status(agent));
+    if (!page.pageInfo.hasMore || !page.pageInfo.nextCursor || cursor === page.pageInfo.nextCursor) break;
+    cursor = page.pageInfo.nextCursor;
+  }
+  return result;
+}
+
 export function makeFeed(client: Client) {
   const listeners = new Set<Listener>();
   let dirty = false,
@@ -46,9 +64,9 @@ export function makeFeed(client: Client) {
       dirty = true;
       return pending;
     }
-    pending = client
-      .rpc(listChats, {})
-      .then((data) => {
+    pending = Promise.all([client.rpc(listChats, {}), liveStatuses(client).catch(() => null)])
+      .then(([data, live]) => {
+        if (live) for (const row of data.rows) row.status = live.get(row.id) ?? row.status;
         cache = data;
         for (const cb of listeners) cb(data);
       })
@@ -86,62 +104,6 @@ export function makeFeed(client: Client) {
 }
 type Feed = ReturnType<typeof makeFeed>;
 const attention = (r: Row) => ["Failed", "Ready to review", "Needs input"].includes(r.status);
-// The project update can arrive after the RPC on a host's first launch. Only
-// navigate once the selected host has published the matching native project ref.
-function useNewChat(client: Client, hostId: string, auto = false) {
-  const projects = useProjects({ hosts: [hostId] });
-  const [opening, setOpening] = useState(auto);
-  const [target, setTarget] = useState<string>();
-  const [error, setError] = useState("");
-  const project = projects.find((p) => p.id === target);
-  useEffect(() => {
-    if (!opening) return;
-    let active = true;
-    setError("");
-    setTarget(undefined);
-    client.rpc(chatProject, {}).then(
-      ({ projectId }) => {
-        if (active) setTarget(projectId);
-      },
-      (e) => {
-        if (!active) return;
-        setError(describe(e));
-        setOpening(false);
-      }
-    );
-    return () => { active = false; };
-  }, [opening, client, hostId]);
-
-  useEffect(() => {
-    if (!opening || !target) return;
-    if (!project) {
-      const timer = setTimeout(() => {
-        setError("Quick chats project is not available on this host. Try again.");
-        setTarget(undefined);
-        setOpening(false);
-      }, 10000);
-      return () => clearTimeout(timer);
-    }
-    setTarget(undefined);
-    setOpening(false);
-    try {
-      client.paseo.projects.ref(project).open();
-    } catch (e) {
-      setError(describe(e));
-    }
-  }, [opening, client, project, target]);
-  return { launch: () => setOpening(true), opening: !!opening, error };
-}
-
-export function Launcher({ client, host, theme }: Props) {
-  const { launch, opening, error } = useNewChat(client, host.id, true);
-  return (
-    <View style={{ padding: 16, gap: 8 }}>
-      {error ? <Text style={{ color: theme.colors.statusDanger }}>{error}</Text> : null}
-      <Button theme={theme} disabled={opening} label={opening ? "Opening…" : "New quick chat"} onPress={launch} />
-    </View>
-  );
-}
 export function Hub(props: Props & { feed: Feed }) {
   const { theme, host, client, navigation, openScreen, feed, params, layout } = props;
   // A tab change must not push another plugin screen onto Paseo's back stack.
@@ -151,7 +113,6 @@ export function Hub(props: Props & { feed: Feed }) {
   const [scope, changeView] = useState<ConversationView>(saved.scope);
   const [tabFocus] = useState(createTabFocusCoordinator);
   useEffect(() => () => tabFocus.clear(), [tabFocus]);
-  const draft = useNewChat(client, host.id);
   const prefs = useSettings(preferences),
     toast = useToast();
   const [catalog, set] = useState<Catalog>();
@@ -237,8 +198,12 @@ export function Hub(props: Props & { feed: Feed }) {
   };
   const act = (id: string, action: "archive" | "pin" | "unpin" | "clean") =>
     void run(() => client.rpc(change, { action, id }));
+  const current = { ...saved, scope, search, filter, relevance };
+  const latest = useRef(current);
+  latest.current = current;
+  useEffect(() => trackReturnState(host.id, initialView, () => latest.current), [host.id, initialView]);
   const { open, restoreAndOpen } = conversationNavigation(
-    host.id, initialView, { ...saved, scope, search, filter, relevance },
+    host.id, initialView, current,
     target => navigation?.openAgent(target),
     id => client.rpc(change, { action: "restore", id }),
     agentId => openScreen({ screenId: ARCHIVE_SCREEN, params: { agentId } }),
@@ -251,6 +216,7 @@ export function Hub(props: Props & { feed: Feed }) {
   const items: ConversationItem[] = rows.map((r) => ({
     id: r.id,
     title: r.title,
+    workspaceTitle: r.workspaceTitle,
     match: messages.matches?.get(r.id),
     provider: r.provider + " · " + r.status,
     status: r.archived ? "archived" : attention(r) ? "attention" : r.status === "Done" ? "done" : "active",
@@ -300,7 +266,6 @@ export function Hub(props: Props & { feed: Feed }) {
         }
         return (
           <View style={{ flex: 1, backgroundColor: theme.colors.surface0 }}>
-            {draft.error ? <Text style={{ color: theme.colors.statusDanger }}>{draft.error}</Text> : null}
             {err ? (
               <Text style={{ color: theme.colors.statusDanger }} onPress={feed.refresh}>
                 {err} · Retry
@@ -376,7 +341,7 @@ export function Hub(props: Props & { feed: Feed }) {
               onFilterChange={next => { saved.chats.y = 0; filterBy(next); }}
               onSortChange={(sort) => setView({ sort: sort === "activity" ? "updated" : sort })}
               onSearchChange={next => { saved.chats.y = 0; query(next); }}
-              onCreateNew={draft.launch}
+              onCreateNew={() => openNewChat(props)}
               onSelectConversation={id =>
                 openConversationTarget(open, rows.find(row => row.id === id) ?? { id, archived: false })
               }

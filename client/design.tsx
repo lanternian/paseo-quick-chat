@@ -50,6 +50,7 @@ export interface ConversationItem {
   linked?: boolean;
   id: string;
   title: string;
+  workspaceTitle?: string;
   provider: string;
   status: ConversationStatus;
   pinned?: boolean;

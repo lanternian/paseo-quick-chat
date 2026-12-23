@@ -4,7 +4,7 @@ import { createHash } from "node:crypto";
 import type { Listing, Request, Summary } from "../shared/rpc";
 import { TRANSCRIPT_ID } from "../shared/transfer";
 import type { PaseoApi, Chats, ConnectionTarget } from "./chats";
-import { workspaceDir } from "./chats";
+import { refreshAgent } from "./chats";
 import { readTimeline } from "./history";
 import type { AgentTimelineItem } from "./handoff";
 import { buildTranscript } from "./handoff";
@@ -76,15 +76,15 @@ async function scan(dir: string, managed: boolean, written: Set<string>) {
   return files.sort((a, b) => Number(b.recommended) - Number(a.recommended) || a.name.localeCompare(b.name));
 }
 async function source(p: PaseoApi, id: string, chats: Chats, store: Store) {
-  const a = (await p.agents.ref(id).refresh())?.agent;
-  if (!a || !chats.isChat(a.cwd)) throw Error("Select a quick chat.");
+  const a = await refreshAgent(p, id);
+  if (!a || !chats.isChat(a.cwd, a.workspaceId)) throw Error("Select a quick chat.");
   const dir = await root(a.cwd);
-  return { dir, managed: store.owns(dir) };
+  return { dir, managed: store.owns(dir), native: chats.native.isPrivateDirectory(dir, a.workspaceId) };
 }
 export async function browse(p: PaseoApi, id: string, chats: Chats, store: Store): Promise<Listing> {
-  const { dir, managed } = await source(p, id, chats, store);
+  const { dir, managed, native } = await source(p, id, chats, store);
   const written = new Set<string>();
-  if (!managed)
+  if (!managed && !native)
     for (const i of await readTimeline(p, id)) {
       if (
         i.type === "tool_call" &&
@@ -93,7 +93,7 @@ export async function browse(p: PaseoApi, id: string, chats: Chats, store: Store
       )
         written.add(path.resolve(dir, i.detail.filePath));
     }
-  return { root: dir, managed, files: await scan(dir, managed, written) };
+  return { root: dir, managed, files: await scan(dir, managed || native, written) };
 }
 export async function inspect(data: Listing, name: string) {
   if (!data.files.some((f) => f.name === name)) throw Error("File not listed");
@@ -158,7 +158,7 @@ function picked(t: AgentTimelineItem[], o: Request["options"]) {
 }
 export async function projectDirectory(dir: string, chats: Chats, store: Store) {
   const directory = await root(dir);
-  const insideSession = Object.values(store.data.sessions).some((session) => {
+  const insideSession = [...Object.values(store.data.sessions), ...chats.native.paths()].some((session) => {
     const relative = path.relative(session, directory);
     return !path.isAbsolute(relative) && relative !== ".." && !relative.startsWith(".." + path.sep);
   });

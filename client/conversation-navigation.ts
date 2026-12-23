@@ -26,6 +26,20 @@ export function returnState(hostId: string, entry: ConversationView): ReturnStat
   };
 }
 
+const mounted = new Set<{ hostId: string; save: () => void }>();
+
+/** A mounted list offers its current state, for exits it does not handle itself. */
+export function trackReturnState(hostId: string, entry: ConversationView, read: () => ReturnState) {
+  const list = { hostId, save: () => { pending.set(JSON.stringify([hostId, entry]), read()); } };
+  mounted.add(list);
+  return () => { mounted.delete(list); };
+}
+
+/** Call before leaving for a new chat: from the list, the sidebar or a command. */
+export function saveReturnStates(hostId: string) {
+  for (const list of mounted) if (list.hostId === hostId) list.save();
+}
+
 export function clearReturnState(hostId: string, entry: ConversationView) {
   pending.delete(JSON.stringify([hostId, entry]));
 }

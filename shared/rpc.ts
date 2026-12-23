@@ -35,6 +35,8 @@ const row = z.object({
   id,
   workspaceId: z.string(),
   title: z.string(),
+  /** The sidebar name of the chat's projectless workspace, when it has been given one. */
+  workspaceTitle: z.string().optional(),
   provider: z.string(),
   /** The agent itself is archived. Kept separate from the workspace's archive state for filters. */
   archived: z.boolean(),
@@ -79,14 +81,9 @@ export const change = defineRpc({
   ]),
   output: z.boolean(),
 });
-export const chatProject = defineRpc({
-  name: "quick-chat.project",
-  input: z.object({}),
-  output: z.object({ projectId: id }),
-});
 export const location = defineRpc({
   name: "quick-chat.location",
-  input: z.object({ cwd: z.string() }),
+  input: z.object({ cwd: z.string(), workspaceId: id.optional() }),
   output: z.boolean(),
 });
 const file = z.object({ name: id, path: id, size: z.number(), recommended: z.boolean() });

@@ -6,6 +6,7 @@ import {
   conversationSearchEmptyState,
   countConversationSearchMatches,
   elsewhereSearchHint,
+  matchedWorkspaceTitle,
 } from "./conversation-search";
 
 const metadataMatch = (fields: string[]): AgentMatch => ({
@@ -132,4 +133,23 @@ it("reports the current scope for the three-filter scenario with Alpha, Beta and
   expect(
     conversationSearchEmptyState("all", "missing", false, countConversationSearchMatches(items, "missing")),
   ).toEqual({ kind: "no-results", query: "missing" });
+});
+
+it("matches the workspace title and says so only when it helped find the chat", () => {
+  const name = "图书馆青竹座位预约本科毕设开题题目";
+  const chat = { title: "请用一句话给出两个开题题目", workspaceTitle: name, provider: "codex · Done" };
+  expect(conversationMatchesSearch(chat, name)).toBe(true);
+  expect(matchedWorkspaceTitle(chat, name)).toBe(name);
+  // The conversation title still matches and needs no extra label.
+  expect(conversationMatchesSearch(chat, "请用一句话")).toBe(true);
+  expect(matchedWorkspaceTitle(chat, "请用一句话")).toBeUndefined();
+  // Words spread over both titles.
+  expect(conversationMatchesSearch(chat, "一句话 毕设开题")).toBe(true);
+  expect(matchedWorkspaceTitle(chat, "一句话 毕设开题")).toBe(name);
+  expect(matchedWorkspaceTitle(chat, "毕设开题 没有这个词")).toBeUndefined();
+  expect(matchedWorkspaceTitle(chat, "")).toBeUndefined();
+  expect(matchedWorkspaceTitle({ ...chat, title: name }, name)).toBeUndefined();
+  expect(countConversationSearchMatches([
+    { ...chat, status: "done" }, { ...chat, status: "archived" },
+  ], name)).toEqual({ all: 1, archived: 1 });
 });

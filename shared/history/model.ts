@@ -265,6 +265,9 @@ export interface FilterContext {
   matches: ReadonlyMap<string, AgentMatch> | null;
 }
 
+// Used only in the filter UI. Missing workspace records are not projectless workspaces.
+export const NO_PROJECT = "paseo:no-project";
+
 /** Applies every filter except the search text. */
 export function passesStaticFilters(
   row: HistoryWorkspace,
@@ -274,7 +277,7 @@ export function passesStaticFilters(
   if (filters.archived === "active" && row.archived) return false;
   if (filters.archived === "archived" && !row.archived) return false;
   if (filters.projectIds.size > 0) {
-    if (!row.workspace.projectId || !filters.projectIds.has(row.workspace.projectId)) return false;
+    if (row.synthetic || !filters.projectIds.has(row.workspace.projectId ?? NO_PROJECT)) return false;
   }
   if (filters.labels.size > 0) {
     if (!row.workspace.labels.some((label) => filters.labels.has(label))) return false;

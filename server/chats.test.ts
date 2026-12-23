@@ -1,4 +1,4 @@
-import { mkdtemp, rm, stat } from "node:fs/promises";
+import { mkdtemp, rm, mkdir } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -189,48 +189,10 @@ afterEach(async () => {
   await rm(path.dirname(scratch), { recursive: true, force: true });
 });
 
-describe("the chats workspace", () => {
-  it("opens drafts by project ID and bootstraps only once on a new host", async () => {
-    const fake = fakePaseo();
-    const chats = new Chats(scratch, () => undefined);
-    const ids = await Promise.all([chats.projectId(fake.paseo), chats.projectId(fake.paseo)]);
-    expect(ids).toEqual(["p-1", "p-1"]);
-    expect(await chats.projectId(fake.paseo)).toBe("p-1");
-    expect(fake.opened).toEqual([scratch]);
-  });
-
-  it("uses the registered root without creating a workspace on cancel", async () => {
-    const fake = fakePaseo({ workspaces: [project("root", scratch)] });
-    expect(await new Chats(scratch).projectId(fake.paseo)).toBe("p-root");
-    expect(fake.opened).toEqual([]);
-  });
-
-  it("is registered once, even when several callers ask at the same time", async () => {
-    const fake = fakePaseo();
-    const chats = new Chats(scratch, () => undefined);
-    const ids = await Promise.all([chats.openWorkspace(fake.paseo), chats.openWorkspace(fake.paseo), chats.openWorkspace(fake.paseo)]);
-    expect(new Set(ids).size).toBe(1);
-    expect(fake.opened).toEqual([scratch]);
-    expect(fake.workspaces.find((entry) => entry.id === ids[0])).toMatchObject({ background: false, title: "Quick chats" });
-    expect((await stat(scratch)).isDirectory()).toBe(true);
-  });
-
-  it.each([true, false])("keeps the existing root and its visibility (background %s)", async (background) => {
-    const root = project("ws-root", scratch, { background, title: "My chats" });
-    const fake = fakePaseo({ workspaces: [root] });
-    expect(await new Chats(scratch, () => undefined).openWorkspace(fake.paseo)).toBe("ws-root");
-    expect(root).toMatchObject({ background, title: "My chats" });
-    expect(fake.opened).toEqual([]);
-  });
-
-  it("is set up again when the remembered one was archived", async () => {
-    const fake = fakePaseo();
-    const chats = new Chats(scratch, () => undefined);
-    const first = await chats.openWorkspace(fake.paseo);
-    fake.workspaces.find((entry) => entry.id === first)!.archivingAt = new Date().toISOString();
-    expect(await chats.openWorkspace(fake.paseo)).not.toBe(first);
-  });
-});
+async function createLegacyWorkspace(fake: ReturnType<typeof fakePaseo>) {
+  await mkdir(scratch, { recursive: true });
+  return (await fake.paseo.workspaces.create({ source: { kind: "directory", path: scratch } })).id;
+}
 
 describe("the no-project note", () => {
   // A prefix match would also catch a sibling folder such as "quick-chat-other".
@@ -304,7 +266,7 @@ describe("connecting a chat to a project", () => {
   async function setup() {
     const fake = fakePaseo({ workspaces: [project("ws-app", path.join(tmpdir(), "my-app"))] });
     const chats = new Chats(scratch, () => undefined);
-    const workspaceId = await chats.openWorkspace(fake.paseo);
+    const workspaceId = await createLegacyWorkspace(fake);
     // Started from Paseo's own new-agent tab in the chats workspace.
     fake.agents.push({ id: "chat-1", provider: "claude", model: "claude-default", cwd: scratch, workspaceId, status: "idle", pendingPermissions: [], title: "What is a monad?", labels: {}, updatedAt: new Date().toISOString() });
     return { fake, chats, chat: { agentId: "chat-1", workspaceId } };
@@ -489,7 +451,7 @@ describe("connecting a chat to a project", () => {
     try {
       const fake = fakePaseo({ workspaces: [project("ws-app", app)] });
       const chats = new Chats(scratch, () => undefined);
-      const workspaceId = await chats.openWorkspace(fake.paseo);
+      const workspaceId = await createLegacyWorkspace(fake);
       fake.agents.push({ id: "chat-1", provider: "claude", model: "claude-default", cwd: scratch, workspaceId, status: "idle", pendingPermissions: [], title: "What is a monad?", labels: {}, updatedAt: new Date().toISOString() });
       const store = new Store(path.join(scratch, "state.json"));
       const request = {
@@ -520,7 +482,7 @@ describe("reuse identity and preview freshness", () => {
     const app = await mkdtemp(path.join(tmpdir(), "quick-chat-reuse-"));
     const fake = fakePaseo({ workspaces: [project("ws-app", app, { title: "What is a monad?" })] });
     const chats = new Chats(scratch, () => undefined);
-    const workspaceId = await chats.openWorkspace(fake.paseo);
+    const workspaceId = await createLegacyWorkspace(fake);
     fake.agents.push({
       id: "chat-1", provider: "claude", model: "claude-default", cwd: scratch, workspaceId,
       status: "idle", pendingPermissions: [], title: "What is a monad?", labels: {},
@@ -669,7 +631,7 @@ describe("legacy linked copies", () => {
     try {
       const fake = fakePaseo({ workspaces: [project("ws-app", app, { title: "What is a monad?" })] });
       const chats = new Chats(scratch, () => undefined);
-      const workspaceId = await chats.openWorkspace(fake.paseo);
+      const workspaceId = await createLegacyWorkspace(fake);
       fake.agents.push({
         id: "chat-1", provider: "claude", model: "claude-default", cwd: scratch, workspaceId,
         status: "idle", pendingPermissions: [], title: "What is a monad?", labels: {},

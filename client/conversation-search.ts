@@ -4,20 +4,38 @@ import { matchesTerms, searchTerms } from "../shared/history/query";
 
 export interface SearchableConversation {
   title: string;
+  workspaceTitle?: string;
   provider: string;
   match?: AgentMatch;
   status?: ConversationStatus;
 }
 
 /**
- * Chats search titles, providers and actual message snippets. Metadata-only server hits can
- * describe inherited project, directory or workspace fields, which are noise in Quick Chat.
+ * Chats search conversation and workspace titles, providers and actual message snippets.
+ * Metadata-only server hits can describe inherited project or directory fields, which are
+ * noise in Quick Chat.
  */
 export function conversationMatchesSearch(item: SearchableConversation, query: string): boolean {
   const terms = searchTerms(query);
   if (!terms.length) return true;
   if (item.match?.snippets.length) return true;
-  return matchesTerms([item.title, item.provider].join("\n"), terms);
+  return matchesTerms([item.title, item.workspaceTitle, item.provider].join("\n"), terms);
+}
+
+export function conversationTitleMatches(item: SearchableConversation, terms: readonly string[]): boolean {
+  return matchesTerms(item.title, terms) || matchesTerms(item.workspaceTitle ?? "", terms);
+}
+
+/** The workspace title to show on a result it helped find; nothing if the heading already says it. */
+export function matchedWorkspaceTitle(item: SearchableConversation, query: string): string | undefined {
+  const terms = searchTerms(query);
+  const name = item.workspaceTitle;
+  if (!name || !terms.length || name === item.title) return undefined;
+  if (matchesTerms(name, terms)) return name;
+  // Or the words are only all there when the workspace title supplies some of them.
+  const needed = !matchesTerms([item.title, item.provider].join("\n"), terms) &&
+    matchesTerms([item.title, name, item.provider].join("\n"), terms);
+  return needed ? name : undefined;
 }
 
 export interface ConversationSearchMatchCounts {

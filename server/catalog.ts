@@ -2,28 +2,20 @@ import { execFile } from "node:child_process";
 import path from "node:path";
 import { promisify } from "node:util";
 import {
-  type Agent,
   type PaseoApi,
   type Chats,
   listAgents,
   listWorkspaces,
   workspaceDir,
   CONNECTED_FROM_LABEL,
+  refreshAgent,
   isBusy,
 } from "./chats";
 import { home, type Store } from "./state";
 import type { Row, Catalog } from "../shared/rpc";
 import { clean } from "./files";
-
-export function status(a: Agent): Row["status"] {
-  if (a.pendingPermissions?.length || a.attentionReason === "permission") return "Needs input";
-  if (a.status === "error" || a.attentionReason === "error") return "Failed";
-  if (a.waitingOn) return "Waiting";
-  if (isBusy(a)) return "Working";
-  if (a.requiresAttention) return "Ready to review";
-  if (a.backgroundWork?.count) return "Waiting";
-  return "Done";
-}
+import { loadAgentRecords } from "./history/census";
+import { status } from "../shared/status";
 
 // Sessions are allocated under <root>/<date>/<id>. Query each custom root once,
 // then check exact ownership so unrelated folders under it never become chats.
@@ -79,23 +71,15 @@ export async function linkedChats(p: PaseoApi, id: string) {
 export async function snapshot(
   p: PaseoApi,
   store: Store,
-  chats: Chats,
-  pending: Iterable<string> = []
+  chats: Chats
 ): Promise<Catalog> {
-  await store.ready();
-  const roots = chatRoots(chats.directory, [...Object.values(store.data.sessions), ...pending]);
-  const [results, activeSpaces] = await Promise.all([
-    Promise.all([...roots].map(async (cwd) => {
-      const [agents, spaces] = await Promise.all([listAgents(p, { cwd }), listWorkspaces(p, true, cwd)]);
-      return { agents, spaces };
-    })),
-    // The host only lists active workspaces. Query without a cwd filter so an active workspace
-    // omitted by a filtered listing is not mistaken for an archived one.
+  const roots = chatRoots(chats.directory, Object.values(store.data.sessions));
+  const [results, activeSpaces, records] = await Promise.all([
+    Promise.all([...roots].map(cwd => listAgents(p, { cwd }))),
     listWorkspaces(p, true),
+    loadAgentRecords(),
   ]);
-  // A custom root may overlap the default directory or an earlier root.
-  const agents = new Map(results.flatMap((r) => r.agents.map((a) => [a.id, a] as const)));
-  const spaces = new Map(results.flatMap((r) => r.spaces.map((w) => [w.id, w] as const)));
+  const agents = new Map(results.flat().map(a => [a.id, a] as const));
   const active = new Map(activeSpaces.map((w) => [w.id, w] as const));
   // A host may still have a usable workspace omitted from a filtered listing; ask the host
   // about the specific id before treating it as archived/unavailable.
@@ -116,24 +100,48 @@ export async function snapshot(
       }
     }));
   }
-  const occupied = new Set([...agents.values()].map((a) => a.workspaceId));
+  const occupied = new Set<string | null | undefined>([...agents.values()].map((a) => a.workspaceId));
   const rows: Row[] = [];
   for (const a of agents.values()) {
-    if (!chats.isChat(a.cwd)) continue;
+    if (!chats.isChat(a.cwd, a.workspaceId)) continue;
     rows.push({
       id: a.id,
       workspaceId: a.workspaceId ?? "",
       title: a.title?.trim() || "Untitled chat",
+      workspaceTitle: chats.native.title(a.cwd, a.workspaceId, chats.directory),
       provider: a.provider,
       archived: !!a.archivedAt,
-      workspaceArchived: workspaceArchived(a.workspaceId, active) && !unknown.has(a.workspaceId ?? ""),
+      workspaceArchived: chats.native.owns(a.cwd, a.workspaceId)
+        ? chats.native.archived(a.workspaceId)
+        : workspaceArchived(a.workspaceId, active) && !unknown.has(a.workspaceId ?? ""),
       status: status(a),
       updated: Date.parse(a.updatedAt) || 0,
       created: Date.parse(a.createdAt) || 0,
       prompt: Date.parse(a.lastUserMessageAt || "") || 0,
     });
   }
-  const empty = [...spaces.values()]
+  // Plugin IPC in 0.22.4 omits projectless agents. It also drops archived
+  // conversations whose former project no longer exists. Keep their IDs intact.
+  for (const a of records) {
+    if (agents.has(a.id) || !chats.isChat(a.cwd, a.workspaceId)) continue;
+    const native = chats.native.owns(a.cwd, a.workspaceId);
+    if (!native && !a.archivedAt) continue;
+    occupied.add(a.workspaceId);
+    rows.push({
+      id: a.id,
+      workspaceId: a.workspaceId ?? "",
+      title: a.title?.trim() || "Untitled chat",
+      workspaceTitle: chats.native.title(a.cwd, a.workspaceId, chats.directory),
+      provider: a.provider,
+      archived: !!a.archivedAt,
+      workspaceArchived: native ? chats.native.archived(a.workspaceId) : workspaceArchived(a.workspaceId, active),
+      status: status({ ...a, status: a.lastStatus }),
+      updated: Date.parse(a.updatedAt || a.lastActivityAt || "") || 0,
+      created: Date.parse(a.createdAt) || 0,
+      prompt: Date.parse(a.lastUserMessageAt || "") || 0,
+    });
+  }
+  const empty = activeSpaces
     .filter((w) => w.background && !occupied.has(w.id) && store.data.sessions[w.id] === workspaceDir(w))
     .map((w) => ({ id: w.id, path: workspaceDir(w) }));
   const visible = new Set(rows.map((row) => row.id));
@@ -164,6 +172,7 @@ export async function mutate(p: PaseoApi, store: Store, id: string, act: string,
     if (
       !w?.background ||
       store.data.sessions[id] !== workspaceDir(w) ||
+      (await loadAgentRecords()).some(a => a.workspaceId === id) ||
       (await listAgents(p, { workspaceId: id })).some((a) => a.workspaceId === id)
     )
       throw Error("Workspace is in use.");
@@ -174,7 +183,7 @@ export async function mutate(p: PaseoApi, store: Store, id: string, act: string,
     return;
   }
   const ref = p.agents.ref(id);
-  const agent = (await ref.refresh())?.agent;
+  const agent = await refreshAgent(p, id);
   if (!agent) throw Error("Conversation unavailable");
   if (act === "restore") {
     if (agent.archivedAt) await ref.reload();
@@ -190,6 +199,7 @@ export async function mutate(p: PaseoApi, store: Store, id: string, act: string,
     else {
       if (
         !store.owns(agent.cwd) ||
+        (await loadAgentRecords()).some(a => a.id !== id && !path.relative(a.cwd, agent.cwd)) ||
         (await listAgents(p, { cwd: agent.cwd })).some((a) => a.id !== id && !path.relative(a.cwd, agent.cwd))
       )
         throw Error("This folder is shared.");

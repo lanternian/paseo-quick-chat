@@ -1,10 +1,9 @@
-import { mkdir, readFile, writeFile, rename, realpath, lstat } from "node:fs/promises";
+import { mkdir, readFile, writeFile, rename } from "node:fs/promises";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
 import { homedir } from "node:os";
 import { z } from "zod";
 import { view } from "../shared/rpc";
-import { defaultScratchDir } from "./chats";
 
 const schema = z.object({
   version: z.literal(1),
@@ -51,30 +50,5 @@ export class Store {
   }
   owns(cwd: string) {
     return Object.values(this.data.sessions).some((x) => path.relative(x, cwd) === "");
-  }
-  async allocateDirectory(setting: string) {
-    await this.ready();
-    const base = setting.trim() || defaultScratchDir();
-    if (!path.isAbsolute(base)) throw Error("Choose an absolute folder on this host.");
-    const now = new Date();
-    const date = [
-      now.getFullYear(),
-      String(now.getMonth() + 1).padStart(2, "0"),
-      String(now.getDate()).padStart(2, "0"),
-    ].join("-");
-    await mkdir(base, { recursive: true });
-    const parent = path.join(await realpath(base), date);
-    await mkdir(parent, { recursive: true });
-    if ((await lstat(parent)).isSymbolicLink()) throw Error("Choose a real folder.");
-    const slug = randomUUID().slice(0, 12);
-    const cwd = path.join(parent, slug);
-    await mkdir(cwd);
-    await Promise.all(["work", "outputs"].map((n) => mkdir(path.join(cwd, n))));
-    return cwd;
-  }
-  async registerSession(workspaceId: string, cwd: string) {
-    await this.edit((s) => {
-      s.sessions[workspaceId] = cwd;
-    });
   }
 }

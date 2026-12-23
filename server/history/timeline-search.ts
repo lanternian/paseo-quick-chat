@@ -17,7 +17,7 @@ export async function searchTimelines(
 ) {
   const missing = new Set(result.unsearchableAgents);
   const records = (await loadAgentRecords())
-    .filter(r => missing.has(r.id) && (!quickOnly || chats.isChat(r.cwd)))
+    .filter(r => missing.has(r.id) && (!quickOnly || chats.isChat(r.cwd, r.workspaceId)))
     .sort((a, b) => Date.parse(b.lastActivityAt ?? b.createdAt) - Date.parse(a.lastActivityAt ?? a.createdAt));
   const deadline = Date.now() + 8000;
   const terms = searchTerms(query);

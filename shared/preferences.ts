@@ -6,7 +6,6 @@ export const preferences = defineSettings({
   scope: "host",
   version: 1,
   schema: z.object({
-    scratchRoot: z.string().default(""),
     pinsFirst: z.boolean().default(true),
     /** Once a chat continues in a project, archive the chat so it isn't in two places. */
     archiveAfterConnect: z.boolean().default(true),

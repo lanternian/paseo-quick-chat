@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.10.0 (2026-12-23)
+
+- Open a No project draft from the sidebar, conversation list or Command Center. Create the workspace when sending the first message.
+- On web, asking for a new chat while already on that draft switches it back to No project, keeping the unsent message and adding no history entry. Back returns to the list with its search, tab and filter.
+- Create Quick Chats in native No project workspaces on Paseo 0.22.4 or later. Retire the custom folder setting and the workspace creation hook.
+- Find a No project chat in Chats by its workspace name as shown in the Paseo sidebar, and show which name matched.
+- Include native and archived chats in Chats and add a No project filter to Sessions. Keep older folders and project connections accessible.
+
 ## 0.9.0 (2026-12-17)
 
 - Search Quick Chat messages in Chats or browse all Paseo conversations in Sessions. Both tabs share a responsive layout and preserve search and scroll position on return.

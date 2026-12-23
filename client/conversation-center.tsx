@@ -8,12 +8,14 @@ import {
   type ViewStyle,
 } from "react-native";
 import { RememberedScroll } from "./remembered-scroll";
-import { compareResults, matchesTerms, searchTerms } from "../shared/history/query";
+import { compareResults, searchTerms } from "../shared/history/query";
 import {
   conversationMatchesSearch,
   conversationSearchEmptyState,
+  conversationTitleMatches,
   countConversationSearchMatches,
   elsewhereSearchHint,
+  matchedWorkspaceTitle,
   searchDestinationLabel,
 } from "./conversation-search";
 import { ContentFrame, useMeasuredContentFrame } from "./content-frame";
@@ -289,7 +291,7 @@ export function Center({
     const terms = searchTerms(searchQuery);
     if (terms.length) {
       const score = (item: ConversationItem) =>
-        matchesTerms(item.title, terms) ? 12 : item.match?.score ?? 0;
+        conversationTitleMatches(item, terms) ? 12 : item.match?.score ?? 0;
       const items = [...visibleConversations].sort((a, b) =>
         compareResults(relevance, score(a), score(b), getSortTimestamp(a, "activity"), getSortTimestamp(b, "activity")));
       return {
@@ -433,6 +435,9 @@ export function Center({
     const showReorderControls = isReorderingPinned && pinnedIndex !== undefined && pinnedTotal !== undefined;
 
     const snippet = item.match?.snippets[0];
+    const workspaceTitle = matchedWorkspaceTitle(item, searchQuery);
+    const rowLabel = [item.title || "Untitled conversation", workspaceTitle && `workspace ${workspaceTitle}`]
+      .filter(Boolean).join(", ");
     const timestampLabel = formatRelativeTime(getSortTimestamp(item, searchQuery.trim() ? "activity" : sort));
     const hasFiles = Boolean(item.fileCount && item.fileCount > 0);
     const hasUnread = Boolean(item.unreadCount && item.unreadCount > 0);
@@ -498,7 +503,7 @@ export function Center({
         ) : (
           <Pressable
             accessibilityRole="button"
-            accessibilityLabel={isArchived ? `View archived chat: ${item.title || "Untitled conversation"}` : item.title || "Untitled conversation"}
+            accessibilityLabel={isArchived ? `View archived chat: ${rowLabel}` : rowLabel}
             onPress={() => {
               closeMenus();
               onSelectConversation(item.id);
@@ -599,6 +604,12 @@ export function Center({
                 )}
               </View>
             </View>
+
+            {workspaceTitle ? (
+              <Text numberOfLines={2} style={[styles.metaText, { color: colors.foregroundMuted }]}>
+                Workspace: <Text style={{ color: colors.foreground, fontWeight: "700" }}>{workspaceTitle}</Text>
+              </Text>
+            ) : null}
 
             {/* Metadata line: provider (already includes status) + subtle signals */}
             <View style={styles.metaLine}>

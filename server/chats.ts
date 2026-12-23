@@ -5,6 +5,8 @@ import path from "node:path";
 import type { PluginHandlerContext } from "@getpaseo/plugin/server";
 import type { ChatTarget, ProjectChoice } from "../shared/rpc";
 import { buildTranscript, connectPrompt } from "./handoff";
+import { Projectless } from "./native";
+import { readTimeline } from "./history";
 import { shortPath } from "./folders";
 
 export type PaseoApi = PluginHandlerContext["paseo"];
@@ -16,14 +18,11 @@ export const CONNECTED_FROM_LABEL = "quick-chat.connected-from";
 /** On the agent a chat was carried over into: the exact connection target it belongs to. */
 export const CONNECTED_TARGET_LABEL = "quick-chat.connect-target";
 
-const WORKSPACE_TITLE = "Quick chats";
-import { readTimeline } from "./history";
-
 const PROVIDER_NAMES: Record<string, string> = { claude: "Claude", codex: "Codex", opencode: "OpenCode" };
 
 const SYSTEM_PROMPT = [
   "You are in a general chat that isn't attached to any project.",
-  "Your working directory is a scratch folder the user doesn't look at, so don't assume there is code to read.",
+  "Do not assume there is a codebase in the working directory.",
   "Answer questions directly. If the user wants work done on a codebase, tell them they can connect this chat to a project.",
 ].join(" ");
 
@@ -55,6 +54,15 @@ export function workspaceDir(workspace: Workspace): string {
 
 function providerLabel(id: string): string {
   return PROVIDER_NAMES[id] ?? id.charAt(0).toUpperCase() + id.slice(1);
+}
+
+// Paseo 0.22.4 omits projectless agents from the plugin IPC fetchAgent call.
+// A timeline page also carries the current snapshot, including permissions.
+export async function refreshAgent(paseo: PaseoApi, id: string) {
+  const ref = paseo.agents.ref(id);
+  const snapshot = await ref.refresh();
+  if (snapshot?.agent) return snapshot.agent;
+  return (await ref.timeline.refetch({ direction: "tail", limit: 1 })).agent;
 }
 
 export function isBusy(agent: Agent): boolean {
@@ -91,8 +99,6 @@ function targetIdentity(agentId: string, directory: string, projectId?: string):
 }
 
 export class Chats {
-  /** Serialises workspace setup, so two chats started at once don't register the folder twice. */
-  private workspace: Promise<string> | null = null;
   /** Connects in flight, keyed by chat, so a double click doesn't start two copies. */
   private connecting = new Map<string, { key: string; task: Promise<Connection> }>();
   /** Legacy copies found in their connection workspace, adopted without rewriting their labels. */
@@ -104,38 +110,21 @@ export class Chats {
     private readonly scratchDir = defaultScratchDir(),
     /** Where to report what happened; shown under the plugin's Logs in Paseo. */
     private readonly log: (message: string) => void = (message) => console.log(`[Quick Chat] ${message}`),
-    private readonly managed: (cwd: string) => boolean = () => false
+    private readonly legacySession: (cwd: string) => boolean = () => false,
+    readonly native = new Projectless()
   ) {}
 
-  /** Quick chats are the agents in the chats folder, however they were started. */
-  isChat(cwd: string | null | undefined): boolean {
-    return !!cwd && (isUnder(cwd, this.scratchDir) || this.managed(cwd));
-  }
-
-  /** Only a fresh installation needs to bootstrap a project through the shared workspace. */
-  async projectId(paseo: PaseoApi): Promise<string> {
-    const { projects } = await paseo.projects.list();
-    const project = projects.find((p) => samePath(p.projectRootPath, this.scratchDir));
-    if (project) return project.projectId;
-    const anchor = await this.openWorkspace(paseo);
-    const owner = await paseo.workspaces.ref(anchor).refresh();
-    if (!owner?.projectId || !samePath(owner.projectRootPath, this.scratchDir))
-      throw Error("Quick chats project unavailable");
-    return owner.projectId;
-  }
-
-  openWorkspace(paseo: PaseoApi): Promise<string> {
-    return this.ensureWorkspace(paseo);
+  // Continue to recognize earlier shared and individually configured chat folders.
+  isChat(cwd: string | null | undefined, workspaceId?: string | null): boolean {
+    return !!cwd && (isUnder(cwd, this.scratchDir) || this.legacySession(cwd) || this.native.owns(cwd, workspaceId));
   }
 
   get directory(): string {
     return this.scratchDir;
   }
 
-  /** Adds the "no project" note to an agent started in the chats folder. */
-  /** The no-project note for a session opening in the chats folder, or null anywhere else. */
-  noteFor(cwd: string): string | null {
-    return this.isChat(cwd) ? SYSTEM_PROMPT : null;
+  noteFor(cwd: string, workspaceId?: string | null): string | null {
+    return this.isChat(cwd, workspaceId) ? SYSTEM_PROMPT : null;
   }
 
   async projects(paseo: PaseoApi): Promise<ProjectChoice[]> {
@@ -144,7 +133,7 @@ export class Chats {
     const listed = new Set<string>();
     for (const workspace of workspaces) {
       const directory = workspaceDir(workspace);
-      if (workspace.archivingAt || workspace.internal || workspace.background || this.isChat(directory)) continue;
+      if (!workspace.projectId || workspace.archivingAt || workspace.internal || workspace.background || this.isChat(directory)) continue;
       // Connected chats create their own workspace at the project checkout; the picker still lists
       // each destination directory once.
       const key = norm(directory);
@@ -184,7 +173,7 @@ export class Chats {
     if ("workspaceId" in input) {
       const workspaces = await listWorkspaces(paseo);
       const workspace = workspaces.find((entry) => entry.id === input.workspaceId);
-      if (!workspace || workspace.archivingAt || workspace.internal || workspace.background)
+      if (!workspace?.projectId || workspace.archivingAt || workspace.internal || workspace.background)
         throw new UserError("That project isn't open any more. Refresh the preview.");
       return targetIdentity(agentId, workspaceDir(workspace), workspace.projectId);
     }
@@ -193,9 +182,10 @@ export class Chats {
       (workspace) => !workspace.archivingAt && samePath(workspaceDir(workspace), input.directory)
     );
     const projects = typeof paseo.projects?.list === "function" ? (await paseo.projects.list()).projects : [];
+    if (fromWorkspaces?.projectId === null) throw new UserError("Pick a real project.");
     const project = fromWorkspaces ??
       projects.find((entry) => samePath(entry.projectRootPath, input.directory));
-    return targetIdentity(agentId, input.directory, project?.projectId);
+    return targetIdentity(agentId, input.directory, project?.projectId ?? undefined);
   }
 
   private adoptedKey(agentId: string, token: string) {
@@ -203,14 +193,18 @@ export class Chats {
   }
 
   private adoptedFile() {
-    return path.join(this.scratchDir, ".quick-chat-legacy-connections.json");
+    return path.join(path.dirname(this.scratchDir), "quick-chat-state", "legacy-connections.json");
   }
 
   private async loadAdopted(): Promise<Map<string, string>> {
     if (this.adoptedLoaded) return this.adopted;
     this.adoptedLoaded = true;
     try {
-      const parsed = JSON.parse(await readFile(this.adoptedFile(), "utf8")) as unknown;
+      const text = await readFile(this.adoptedFile(), "utf8").catch((err) => {
+        if (err.code !== "ENOENT") throw err;
+        return readFile(path.join(this.scratchDir, ".quick-chat-legacy-connections.json"), "utf8");
+      });
+      const parsed = JSON.parse(text) as unknown;
       if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
         for (const [key, value] of Object.entries(parsed)) {
           if (typeof value === "string") this.adopted.set(key, value);
@@ -226,8 +220,8 @@ export class Chats {
     const adopted = this.adopted;
     adopted.set(this.adoptedKey(agentId, token), workspaceId);
     this.adoptedWrite = this.adoptedWrite.then(async () => {
-      await mkdir(this.scratchDir, { recursive: true });
       const file = this.adoptedFile();
+      await mkdir(path.dirname(file), { recursive: true });
       const temp = `${file}.${randomUUID()}`;
       await writeFile(temp, JSON.stringify(Object.fromEntries(adopted)), { flag: "wx", mode: 0o600 });
       await rename(temp, file);
@@ -307,9 +301,9 @@ export class Chats {
   }
 
   private async connectNow(paseo: PaseoApi, input: ConnectionInput): Promise<Connection> {
-    const chat = (await paseo.agents.ref(input.agentId).refresh())?.agent;
+    const chat = await refreshAgent(paseo, input.agentId);
     if (!chat) throw new UserError("That chat no longer exists.");
-    if (!this.isChat(chat.cwd)) throw new UserError("Only quick chats can be connected to a project.");
+    if (!this.isChat(chat.cwd, chat.workspaceId)) throw new UserError("Only quick chats can be connected to a project.");
     if (isBusy(chat)) throw new UserError("Still replying. Try again when it's done.");
     if (chat.pendingPermissions.length > 0) {
       throw new UserError("Waiting for you to allow or deny something. Answer it first.");
@@ -431,49 +425,10 @@ export class Chats {
       console.error(`[Quick Chat] connected ${chat.id} to ${copyId} but couldn't archive the chat`, error);
     }
   }
-
-  private ensureWorkspace(paseo: PaseoApi): Promise<string> {
-    const pending = (this.workspace ??= this.findOrCreateWorkspace(paseo));
-    // A failure (or a workspace archived since) shouldn't stick: the next chat tries again.
-    return pending.then(
-      async (id) => {
-        const current = await paseo.workspaces
-          .ref(id)
-          .refresh()
-          .catch(() => null);
-        if (current && !current.archivingAt) return id;
-        if (this.workspace === pending) this.workspace = null;
-        return this.ensureWorkspace(paseo);
-      },
-      (error: unknown) => {
-        if (this.workspace === pending) this.workspace = null;
-        throw error;
-      }
-    );
-  }
-
-  private async findOrCreateWorkspace(paseo: PaseoApi): Promise<string> {
-    // Recreated every time: someone may have deleted the folder since the last chat.
-    await mkdir(this.scratchDir, { recursive: true });
-    // Reuse old background roots and visible roots without changing their name or visibility.
-    const found = (await listWorkspaces(paseo, true)).find(
-      (workspace) => !workspace.archivingAt && samePath(workspaceDir(workspace), this.scratchDir)
-    );
-    if (found) {
-      this.log(`Using the Quick chats workspace ${found.id} (${this.scratchDir})`);
-      return found.id;
-    }
-    const created = await paseo.workspaces.create({
-      source: { kind: "directory", path: this.scratchDir },
-      title: WORKSPACE_TITLE,
-    });
-    this.log(`Created the Quick chats workspace ${created.id} (${this.scratchDir})`);
-    return created.id;
-  }
 }
 
 function projectLabel(workspace: Workspace): string {
-  const project = workspace.projectCustomName?.trim() || workspace.projectDisplayName;
+  const project = workspace.projectCustomName?.trim() || workspace.projectDisplayName || workspace.name;
   if (workspace.workspaceKind === "directory" || workspace.workspaceKind === "checkout") return project;
   const name = workspace.title?.trim() || workspace.name;
   return name && name !== project ? `${project} · ${name}` : project;

@@ -47,7 +47,7 @@ export function ConversationRow({ row, matches, theme, ...props }: ConversationR
   return (
     <AgentRow {...props} theme={theme} styles={styles} agent={agent} preview={preview}
       match={matches?.get(agent.id) ?? null}
-      project={row.project ? projectLabel(row.project) : row.synthetic ? undefined : workspaceLabel(row.workspace)} />
+      project={row.project ? projectLabel(row.project) : row.synthetic ? undefined : row.workspace.projectId ? workspaceLabel(row.workspace) : "No project"} />
   );
 }
 

@@ -1,47 +1,45 @@
 import path from "node:path";
-import type { PluginHookRequests, PluginHookWorkspace } from "@getpaseo/plugin/server";
-import type { PaseoApi } from "./chats";
-import type { Store } from "./state";
+import { readWorkspaces, type WorkspaceRecord } from "./history/census";
 
-type CreateRequest = PluginHookRequests["workspace.create.before"];
+// The live SDK omits archived workspaces. Use the same registry as Sessions,
+// so archive/restore never changes membership and missing projects stay distinct.
+export class Projectless {
+  private directories = new Map<string, WorkspaceRecord>();
 
-export function nativeChats(directory: string, store: Store, scratchRoot: () => Promise<string>) {
-  // The daemon assigns the workspace ID after the before hook. Only claim directories
-  // allocated by this instance, even when another plugin supplies similar metadata.
-  const pending = new Map<string, { projectId: string; expires: number }>();
-
-  async function before(request: CreateRequest, paseo: PaseoApi) {
-    const { source, agent } = request;
-    if (
-      source.kind !== "directory" || !source.projectId || !agent ||
-      request.callerAgentId || request.background || agent.callerAgentId ||
-      path.relative(directory, source.path) !== "" ||
-      path.relative(directory, agent.config.cwd) !== ""
-    ) return;
-
-    const { projects } = await paseo.projects.list();
-    if (!projects.some((p) => p.projectId === source.projectId && !path.relative(directory, p.projectRootPath)))
-      return;
-
-    // Paseo deduplicates retries before this hook and rebases the agent's cwd on the returned source.
-    const cwd = await store.allocateDirectory(await scratchRoot());
-    const now = Date.now();
-    for (const [dir, item] of pending) if (item.expires < now) pending.delete(dir);
-    pending.set(cwd, { projectId: source.projectId, expires: now + 30 * 60_000 });
-    return { ...request, source: { ...source, path: cwd } };
+  async refresh() {
+    const workspaces = await readWorkspaces();
+    this.directories = new Map(workspaces.filter(w => w.projectId === null).map(w => [w.workspaceId, w]));
   }
 
-  async function after(workspace: Pick<PluginHookWorkspace, "id" | "projectId" | "cwd">) {
-    const dir = [...pending.keys()].find((cwd) => !path.relative(cwd, workspace.cwd));
-    if (!dir || pending.get(dir)?.projectId !== workspace.projectId) return;
-    await store.registerSession(workspace.id, dir);
-    pending.delete(dir);
+  owns(cwd: string, workspaceId?: string | null) {
+    if (workspaceId) {
+      const dir = this.directories.get(workspaceId);
+      return !!dir && path.relative(dir.cwd, cwd) === "";
+    }
+    return [...this.directories.values()].some(dir => path.relative(dir.cwd, cwd) === "");
   }
 
-  // Notification hooks do not block the first agent opening.
-  function owns(cwd: string) {
-    return store.owns(cwd) || [...pending.keys()].some((dir) => !path.relative(dir, cwd));
+  // The sidebar name of a chat's own workspace. Only its title counts: the display name
+  // is a folder name or the "New workspace" placeholder, and project workspaces are shared.
+  // Older versions named the workspace of their shared folder "Quick chats"; after it moves
+  // to No project that name still describes every chat in it, so it identifies none.
+  title(cwd: string, workspaceId: string | null | undefined, sharedDirectory: string) {
+    if (!workspaceId || !this.owns(cwd, workspaceId)) return undefined;
+    const title = this.directories.get(workspaceId)?.title?.trim();
+    if (title === "Quick chats" && path.relative(sharedDirectory, cwd) === "") return undefined;
+    return title === "New workspace" ? undefined : title || undefined;
   }
 
-  return { before, after, owns, pendingDirectories: () => pending.keys() };
+  isPrivateDirectory(cwd: string, workspaceId?: string | null) {
+    return !!workspaceId && this.directories.get(workspaceId)?.isPaseoOwnedDirectory === true &&
+      this.owns(cwd, workspaceId);
+  }
+
+  archived(workspaceId?: string | null) {
+    return !!workspaceId && !!this.directories.get(workspaceId)?.archivedAt;
+  }
+
+  paths() {
+    return [...this.directories.values()].map(w => w.cwd);
+  }
 }

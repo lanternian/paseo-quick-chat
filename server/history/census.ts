@@ -32,6 +32,7 @@ const RESOLVE_CONCURRENCY = 16;
 const WorkspaceRecordSchema = z.object({
   workspaceId: z.string(),
   projectId: z.string().nullable().optional(),
+  isPaseoOwnedDirectory: z.boolean().optional(),
   cwd: z.string(),
   mainRepoRoot: z.string().nullable().optional(),
   kind: z.string().nullable().optional(),
@@ -67,6 +68,9 @@ const AgentRecordSchema = z.object({
   lastActivityAt: z.string().nullable().optional(),
   title: z.string().nullable().optional(),
   lastStatus: z.string().nullable().optional(),
+  lastUserMessageAt: z.string().nullable().optional(),
+  requiresAttention: z.boolean().optional(),
+  attentionReason: z.string().nullable().optional(),
   archivedAt: z.string().nullable().optional(),
   internal: z.boolean().optional(),
   config: z.object({ model: z.string().nullable().optional() }).nullable().optional(),
@@ -147,17 +151,17 @@ function parseRecordArray<Schema extends z.ZodType>(
   };
 }
 
-async function readWorkspaces(): Promise<WorkspaceRecord[]> {
-  const path = join(paseoHome(), "projects", "workspaces.json");
+export async function readWorkspaces(): Promise<WorkspaceRecord[]> {
+  const path = join(paseoHome(), "projects", "workspaces.v2.json");
   try {
     workspaceFile = await readCachedJson(
       path,
       workspaceFile,
-      parseRecordArray(WorkspaceRecordSchema, "workspaces.json"),
+      parseRecordArray(WorkspaceRecordSchema, "workspaces.v2.json"),
     );
   } catch (error) {
     if (!workspaceFile) throw error;
-    console.warn(`${LOG_PREFIX} could not re-read workspaces.json; keeping the last copy`);
+    console.warn(`${LOG_PREFIX} could not re-read workspaces.v2.json; keeping the last copy`);
   }
   return workspaceFile?.value ?? [];
 }

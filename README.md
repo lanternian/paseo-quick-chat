@@ -1,6 +1,6 @@
 # Quick Chat for Paseo
 
-A conversation-first fork of [5h0ov/paseo-quick-chat](https://github.com/5h0ov/paseo-quick-chat) for Paseo 0.21.4+. The sidebar opens a searchable conversation list. Use **New** or the **New quick chat** command to jump directly to the native provider and model picker.
+A conversation-first fork of [5h0ov/paseo-quick-chat](https://github.com/5h0ov/paseo-quick-chat) for Paseo 0.22.4+. The sidebar opens a searchable conversation list. Use **New** or the **New quick chat** command to jump directly to the native provider and model picker.
 
 ## Install and update
 
@@ -9,15 +9,15 @@ paseo plugin add git:lanternian/paseo-quick-chat
 paseo plugin update quick-chat
 ```
 
-Only one installation can own the quick-chat ID. When changing sources, save the Quick Chat plugin preferences from your host first. Removing an installation also removes its settings. Remove only quick-chat, install the new source and restore the saved settings. Keep the existing scratch directory and agents. To roll back, follow the same procedure with `npm:@5h0ov/paseo-quick-chat@0.3.0`. The original plugin only recognizes the original shared directory. Use this fork again for its isolated sessions.
+Only one installation can own the quick-chat ID. When changing sources, save the Quick Chat plugin preferences from your host first. Removing an installation also removes its settings. Remove only quick-chat, install the new source and restore the saved settings. Keep legacy chat files and the Quick Chat state when changing installations.
 
 ## Conversations
 
-- The default **Chats** tab lists only Quick Chat sessions, including the original shared folder and isolated sessions in custom locations. All shows unarchived quick chats. Select Archived for older archived chats. The host remembers sort order and pins.
+- The default **Chats** tab lists Paseo’s **No project** conversations, including those created outside the plugin. Earlier Quick Chat sessions in shared or custom folders remain accessible. All shows unarchived quick chats. Select Archived for older archived chats. The host remembers sort order and pins.
 - Select the overflow menu to pin, reorder, rename, archive, restore, browse files or connect a project. Rename uses the host Paseo CLI. Restoring an archived chat reloads its provider session.
 - Attention covers failed, waiting-for-input and ready-to-review chats. Live agent notifications trigger refreshes. Opening the list also reloads the host snapshot.
 
-In **Chats**, search by title, provider or message content. Matching messages show an excerpt. Counts reflect the query, including matches under Archived. Tab changes stay within the page so Back leaves the conversation center in one step.
+In **Chats**, search by title, No project workspace name (the one in the Paseo sidebar), provider or message content. A result found by its workspace name shows that name. Matching messages show an excerpt. Counts reflect the query, including matches under Archived. Tab changes stay within the page so Back leaves the conversation center in one step.
 
 ## Search across Paseo
 
@@ -33,11 +33,11 @@ Searching messages in Chats or opening Sessions starts a local index of user and
 
 Select Quick chats to open the conversation center. Hover over the row on desktop to reveal +. On compact layouts and mobile, + stays visible. Paseo lists new chats under Workspaces. Earlier background chats remain available in the conversation center. Chats are grouped by date. Sort by recent activity, last prompt or creation date.
 
-New opens Paseo’s native New workspace composer with the Quick Chat project selected. Choose a model, add attachments and send your first message. Closing the draft leaves no per-chat folder or workspace. The first use on a new host can register a shared workspace for the project.
+**New** and the sidebar **+** open a **No project** draft. Desktop and web use Paseo’s composer with its model picker and attachments. The phone app offers a text draft and model picker. Sending the first message creates the workspace. Leaving the draft creates nothing. Paseo manages the workspace directory and lifecycle. Quick Chat no longer registers a project, creates a scratch directory or redirects workspace creation.
 
-Submitting an agent from the Quick Chat project root creates an isolated workspace with Paseo’s default visibility, including when you select that project yourself in Paseo. Choosing another project uses its normal workflow. Paseo handles naming from the first message. Each chat gets a date and random ID under the configured host folder. The default is `$PASEO_HOME/quick-chat/YYYY-MM-DD/<random-id>/`, with `PASEO_HOME` falling back to `~/.paseo`. Changing the folder only affects new chats. Additional agents started inside an existing workspace share its folder.
+The plugin reads the v2 workspace registry, including archived workspaces. Filter **Sessions** by **No project** to see those conversations. Upgrading the plugin alone leaves existing project assignments and working paths intact.
 
-Use work/ for intermediate files and outputs/ for deliverables. These folders organize files and do not restrict OS access. Open folder acts on the daemon computer. Text preview reads up to 64,000 bytes. Legacy chats list files attributable to recorded writes. Cleaning work/ removes all its contents, including hidden files, after confirmation. Empty workspace cleanup checks for existing agents and files. Archiving keeps files.
+**Files** lists files in native managed workspaces and previous isolated sessions. In the old shared folder it lists only recorded writes for that chat. Open folder acts on the host computer. Text preview reads up to 64,000 bytes. Cleaning work/ is available only for previous isolated sessions and removes the contents after confirmation. Archiving a Paseo-managed workspace can remove its directory. Save important files first.
 
 ## Connect to project
 

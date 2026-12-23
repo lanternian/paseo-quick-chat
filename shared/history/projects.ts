@@ -1,5 +1,5 @@
 import type { ProjectSummary, WorkspaceSummary } from "./contracts";
-import { type HistoryWorkspace, projectLabel } from "./model";
+import { type HistoryWorkspace, NO_PROJECT, projectLabel } from "./model";
 
 export function historicalRoot(workspace: WorkspaceSummary): string {
   return workspace.mainRepoRoot || (workspace.kind === "worktree" ? "" : workspace.cwd);
@@ -62,6 +62,7 @@ export function groupProjects(
   // stays intact instead of splitting across its workspaces' subfolders.
   const removedPathsById = new Map<string, Map<string, string>>();
   for (const row of rows) {
+    if (row.synthetic) continue;
     const rawId = row.workspace.projectId;
     if (!rawId || row.project || currentById.has(rawId)) continue;
     const root = historicalRoot(row.workspace);
@@ -75,6 +76,7 @@ export function groupProjects(
   }
 
   for (const row of rows) {
+    if (row.synthetic) continue;
     const rawId = row.workspace.projectId;
     let matchedCurrent = row.project ?? (rawId ? currentById.get(rawId) : undefined) ?? null;
 
@@ -115,8 +117,8 @@ export function groupProjects(
       } else {
         group = {
           key: "unassigned",
-          projectIds: [],
-          title: "No project record",
+          projectIds: [NO_PROJECT],
+          title: "No project",
           status: "Unassigned",
           count: 0,
         };
